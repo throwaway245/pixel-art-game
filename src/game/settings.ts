@@ -4,10 +4,22 @@ export interface Settings {
   shake: boolean;
   hints: boolean;
   smoothCam: boolean;
+  /** Clamp camera to the current room with smooth transitions so neighboring rooms & bosses stay hidden. */
+  roomCam: boolean;
+  /** Display a compact live FPS / frame-time readout in the HUD corner. */
+  showFps: boolean;
 }
 
 const KEY = 'emberdelve-settings-v3';
-const DEFAULTS: Settings = { music: true, sfx: true, shake: true, hints: true, smoothCam: true };
+const DEFAULTS: Settings = {
+  music: true,
+  sfx: true,
+  shake: true,
+  hints: true,
+  smoothCam: true,
+  roomCam: true,
+  showFps: false,
+};
 
 export function loadSettings(): Settings {
   try {

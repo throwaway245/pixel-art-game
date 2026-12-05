@@ -583,7 +583,8 @@ export function DebugPanel({
       >
         <div className="flex justify-between">
           <span>
-            FPS <b style={{ color: info.fps >= 55 ? GREEN : C.red, fontWeight: 400 }}>{info.fps}</b>
+            FPS <b style={{ color: info.fps >= 55 ? GREEN : C.red, fontWeight: 400 }}>{info.fps}</b>{' '}
+            <span style={{ color: C.dim }}>({info.frameMs.toFixed(1)}ms)</span>
           </span>
           <span>
             POS {fmt(info.x, 0)},{fmt(info.y, 0)}

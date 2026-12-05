@@ -65,16 +65,24 @@ export const PLAYER_POSES = {
   slashFin: [...P_HEAD, '.CBBBWWW', '.GBBBBG.', '..BBBB..', '.D...D..', 'D.....D.'],
 };
 
-/** Lighten (amt > 0) or darken (amt < 0) a #rrggbb colour. */
+const shadeCache = new Map<string, string>();
+
+/** Lighten (amt > 0) or darken (amt < 0) a #rrggbb colour (memoized). */
 export function shade(hex: string, amt: number): string {
-  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return hex;
+  const key = `${hex}|${amt}`;
+  const hit = shadeCache.get(key);
+  if (hit !== undefined) return hit;
+  if (hex.length !== 7 || hex.charCodeAt(0) !== 35) return hex;
   const n = parseInt(hex.slice(1), 16);
+  if (Number.isNaN(n)) return hex;
   const f = (v: number) =>
     Math.max(0, Math.min(255, Math.round(amt >= 0 ? v + (255 - v) * amt : v * (1 + amt))));
   const r = f((n >> 16) & 255);
   const g = f((n >> 8) & 255);
   const b = f(n & 255);
-  return '#' + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1);
+  const out = '#' + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1);
+  if (shadeCache.size < 512) shadeCache.set(key, out);
+  return out;
 }
 
 export function playerPalette(cloak: string, helmColor = '#8d99ae', lampGlow = '#ffe380', weapon = '#dce6ff'): Palette {
@@ -441,15 +449,17 @@ export function fillCircle(
   color: string
 ) {
   ctx.fillStyle = color;
-  const x0 = Math.floor(cx - r);
+  const r2 = r * r;
   const y0 = Math.floor(cy - r);
-  const d = Math.ceil(r * 2);
-  for (let yy = 0; yy < d; yy++) {
-    for (let xx = 0; xx < d; xx++) {
-      const px = x0 + xx + 0.5 - cx;
-      const py = y0 + yy + 0.5 - cy;
-      if (px * px + py * py <= r * r) ctx.fillRect(x0 + xx, y0 + yy, 1, 1);
-    }
+  const y1 = Math.ceil(cy + r);
+  for (let y = y0; y <= y1; y++) {
+    const py = y + 0.5 - cy;
+    const rem = r2 - py * py;
+    if (rem < 0) continue;
+    const hw = Math.sqrt(rem);
+    const sx0 = Math.ceil(cx - hw - 0.5);
+    const sx1 = Math.floor(cx + hw - 0.5);
+    if (sx1 >= sx0) ctx.fillRect(sx0, y, sx1 - sx0 + 1, 1);
   }
 }
 
@@ -514,13 +524,87 @@ export interface SpriteOpts {
   tint?: string;
 }
 
+const rowsIdMap = new WeakMap<string[], number>();
+let nextRowsId = 1;
+function getRowsId(rows: string[]): number {
+  let id = rowsIdMap.get(rows);
+  if (id === undefined) {
+    id = nextRowsId++;
+    rowsIdMap.set(rows, id);
+  }
+  return id;
+}
+
+const palKeyMap = new WeakMap<Palette, string>();
+function getPalKey(pal: Palette): string {
+  let key = palKeyMap.get(pal);
+  if (key !== undefined) return key;
+  const parts: string[] = [];
+  for (const k in pal) parts.push(`${k}:${pal[k]}`);
+  key = parts.join(',');
+  palKeyMap.set(pal, key);
+  return key;
+}
+
+const spriteCanvasCache = new Map<string, HTMLCanvasElement>();
+const MAX_SPRITE_CACHE = 768;
+
+function getCachedSprite(
+  rows: string[],
+  pal: Palette,
+  flip: boolean,
+  outline: string | null,
+  white: boolean
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const rid = getRowsId(rows);
+  const pkey = white ? 'W' : getPalKey(pal);
+  const key = `${rid}|${flip ? 1 : 0}|${outline ?? ''}|${pkey}`;
+  const hit = spriteCanvasCache.get(key);
+  if (hit) return hit;
+
+  const w = rows[0].length;
+  const h = rows.length;
+  const pad = outline ? 1 : 0;
+  const c = document.createElement('canvas');
+  c.width = w + pad * 2;
+  c.height = h + pad * 2;
+  const g = c.getContext('2d');
+  if (!g) return null;
+
+  if (outline) {
+    const m = outlineMask(rows);
+    g.fillStyle = outline;
+    for (let i = 0; i < m.length; i += 2) {
+      const px = flip ? w - 1 - m[i] : m[i];
+      g.fillRect(pad + px, pad + m[i + 1], 1, 1);
+    }
+  }
+  for (let r = 0; r < h; r++) {
+    const row = rows[r];
+    for (let colIdx = 0; colIdx < w; colIdx++) {
+      const ch = row[colIdx];
+      const col = white ? (isSolidCh(ch) ? '#ffffff' : undefined) : pal[ch];
+      if (!col) continue;
+      const px = flip ? w - 1 - colIdx : colIdx;
+      g.fillStyle = col;
+      g.fillRect(pad + px, pad + r, 1, 1);
+    }
+  }
+  if (spriteCanvasCache.size >= MAX_SPRITE_CACHE) spriteCanvasCache.clear();
+  spriteCanvasCache.set(key, c);
+  return c;
+}
+
+const DEFAULT_OPTS: SpriteOpts = {};
+
 export function drawSprite(
   ctx: CanvasRenderingContext2D,
   srcRows: string[],
   pal: Palette,
   x: number,
   y: number,
-  o: SpriteOpts = {}
+  o: SpriteOpts = DEFAULT_OPTS
 ) {
   const scale = o.scale ?? 1;
   const flip = o.flip ?? false;
@@ -531,8 +615,20 @@ export function drawSprite(
     rows = squashRows(srcRows, o.squash);
     ry += o.squash > 0 ? 1 : -1;
   }
-  const w = rows[0].length;
   const outline = o.outline === undefined ? OUTLINE : o.outline;
+  const white = Boolean(o.white);
+  const cached = getCachedSprite(rows, pal, flip, outline, white);
+  if (cached) {
+    const pad = outline ? 1 : 0;
+    if (scale === 1) {
+      ctx.drawImage(cached, rx - pad, ry - pad);
+    } else {
+      ctx.drawImage(cached, rx - pad * scale, ry - pad * scale, cached.width * scale, cached.height * scale);
+    }
+    return;
+  }
+
+  const w = rows[0].length;
   if (outline) {
     const m = outlineMask(rows);
     ctx.fillStyle = outline;
@@ -545,7 +641,7 @@ export function drawSprite(
     const row = rows[r];
     for (let c = 0; c < row.length; c++) {
       const ch = row[c];
-      const col = o.white ? (isSolidCh(ch) ? '#ffffff' : undefined) : pal[ch];
+      const col = white ? (isSolidCh(ch) ? '#ffffff' : undefined) : pal[ch];
       if (!col) continue;
       const px = flip ? w - 1 - c : c;
       ctx.fillStyle = col;
@@ -559,7 +655,7 @@ export function drawBlobShadow(ctx: CanvasRenderingContext2D, cx: number, gy: nu
   const hw = Math.max(2, Math.round(w / 2));
   const x = Math.round(cx);
   const y = Math.round(gy);
-  ctx.save();
+  const prevAlpha = ctx.globalAlpha;
   ctx.fillStyle = '#05030a';
   ctx.globalAlpha = alpha;
   ctx.fillRect(x - hw + 1, y, hw * 2 - 2, 1);
@@ -567,7 +663,7 @@ export function drawBlobShadow(ctx: CanvasRenderingContext2D, cx: number, gy: nu
   ctx.fillRect(x - hw, y, 1, 1);
   ctx.fillRect(x + hw - 1, y, 1, 1);
   ctx.fillRect(x - hw + 2, y + 1, hw * 2 - 4, 1);
-  ctx.restore();
+  ctx.globalAlpha = prevAlpha;
 }
 
 // --- Camp props ---------------------------------------------------------------

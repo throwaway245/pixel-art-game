@@ -19,6 +19,22 @@ export interface BiomeTheme {
 
 export type EnemyKind = 'slime' | 'bat' | 'spider' | 'skeleton' | 'necro' | 'golem';
 export type EliteAffix = 'blazing' | 'frenzied' | 'vampiric' | 'gilded';
+export type RoomRole = 'start' | 'exit' | 'dungeon' | 'boss' | 'mine' | 'cavern';
+
+export interface FloorRoom {
+  id: number;
+  rx: number;
+  ry: number;
+  tx: number;
+  ty: number;
+  tw: number;
+  th: number;
+  role: RoomRole;
+  openL: boolean;
+  openR: boolean;
+  openU: boolean;
+  openD: boolean;
+}
 
 export interface EnemySpawn {
   kind: EnemyKind;
@@ -52,6 +68,12 @@ export interface GeneratedFloor {
   chests: ChestSpawn[];
   signs: SignPost[];
   surfaceLightCutoffX: number | null;
+  rooms: FloorRoom[];
+  roomCols: number;
+  roomRows: number;
+  roomW: number;
+  roomH: number;
+  roomPad: number;
 }
 
 export const BIOMES: BiomeTheme[] = [
@@ -166,8 +188,10 @@ function makeGrid(w: number, h: number, fill = '#'): Grid {
 
 function rect(g: Grid, x: number, y: number, w: number, h: number, ch: string) {
   for (let yy = y; yy < y + h; yy++) {
+    const row = g[yy];
+    if (!row) continue;
     for (let xx = x; xx < x + w; xx++) {
-      if (g[yy] && g[yy][xx] !== undefined) g[yy][xx] = ch;
+      if (row[xx] !== undefined) row[xx] = ch;
     }
   }
 }
@@ -306,12 +330,22 @@ function buildOutpostFloor(): GeneratedFloor {
     chests,
     signs,
     surfaceLightCutoffX: 46 * 8,
+    rooms: [],
+    roomCols: 0,
+    roomRows: 0,
+    roomW: 0,
+    roomH: 0,
+    roomPad: 0,
   };
 }
 
 // ---------------------------------------------------------------------------
-// Depths 1..Infinity: Procedural Interconnected Caves & Ancient Dungeons
+// Depths 1..Infinity: Full-Screen Procedural Caves & Ancient Vaults
+// Each room is 42x24 tiles (336x192 px), filling the entire 320x180 screen
+// with thick 2-tile outer rock frames (4 tiles = 32px between neighbors) so
+// every chamber stands on its own and bosses are never spoiled prematurely.
 // ---------------------------------------------------------------------------
+
 interface RoomMeta {
   rx: number;
   ry: number;
@@ -319,7 +353,8 @@ interface RoomMeta {
   openR: boolean;
   openU: boolean;
   openD: boolean;
-  role: 'start' | 'exit' | 'dungeon' | 'boss' | 'mine' | 'cavern';
+  role: RoomRole;
+  dist: number;
 }
 
 function pickOreChar(depth: number, rnd: () => number): string {
@@ -347,18 +382,59 @@ function pickEliteAffix(rnd: () => number): EliteAffix {
   return affixes[Math.floor(rnd() * affixes.length)];
 }
 
+function degreeOf(rm: RoomMeta): number {
+  return (rm.openL ? 1 : 0) + (rm.openR ? 1 : 0) + (rm.openU ? 1 : 0) + (rm.openD ? 1 : 0);
+}
+
+function computeDistances(rooms: RoomMeta[][], startRx: number, startRy: number) {
+  const rows = rooms.length;
+  const cols = rooms[0].length;
+  for (let ry = 0; ry < rows; ry++) {
+    for (let rx = 0; rx < cols; rx++) rooms[ry][rx].dist = 999;
+  }
+  rooms[startRy][startRx].dist = 0;
+  const q: [number, number][] = [[startRx, startRy]];
+  for (let qi = 0; qi < q.length; qi++) {
+    const [rx, ry] = q[qi];
+    const rm = rooms[ry][rx];
+    const nd = rm.dist + 1;
+    if (rm.openL && rx > 0 && rooms[ry][rx - 1].dist > nd) {
+      rooms[ry][rx - 1].dist = nd;
+      q.push([rx - 1, ry]);
+    }
+    if (rm.openR && rx < cols - 1 && rooms[ry][rx + 1].dist > nd) {
+      rooms[ry][rx + 1].dist = nd;
+      q.push([rx + 1, ry]);
+    }
+    if (rm.openU && ry > 0 && rooms[ry - 1][rx].dist > nd) {
+      rooms[ry - 1][rx].dist = nd;
+      q.push([rx, ry - 1]);
+    }
+    if (rm.openD && ry < rows - 1 && rooms[ry + 1][rx].dist > nd) {
+      rooms[ry + 1][rx].dist = nd;
+      q.push([rx, ry + 1]);
+    }
+  }
+}
+
 export function generateFloor(depth: number, seed = Date.now()): GeneratedFloor {
   if (depth <= 0) return buildOutpostFloor();
 
   const rnd = mulberry32(seed ^ (depth * 7919));
   const theme = getBiomeForDepth(depth);
 
-  const COLS = 5;
+  const COLS = 4;
   const ROWS = 4;
-  const RW = 22;
-  const RH = 13;
-  const W = COLS * RW + 4; // +2 border each side
-  const H = ROWS * RH + 4;
+  const RW = 42; // 336 px (> 320 VIEW_W — fills 100% of screen with gentle camera room play)
+  const RH = 24; // 192 px (> 180 VIEW_H — fills 100% of screen height)
+  const PAD = 2;
+  const W = COLS * RW + PAD * 2;
+  const H = ROWS * RH + PAD * 2;
+
+  const SHAFT_X = 18; // vertical shaft spans ox+18 .. ox+23 (6 tiles wide, centered in 42)
+  const SHAFT_W = 6;
+  const FLOOR_Y = RH - 2; // 22 — top row of 2-tile outer bottom stone border
+  const STAND_Y = FLOOR_Y - 1; // 21 — feet tile resting on main floor
 
   const g = makeGrid(W, H, '#');
   const bw = makeGrid(W, H, 'r');
@@ -375,10 +451,11 @@ export function generateFloor(depth: number, seed = Date.now()): GeneratedFloor 
       openU: false,
       openD: false,
       role: 'cavern',
+      dist: 999,
     }))
   );
 
-  // 1. Build guaranteed Spelunky-style winding path from Row 0 down to Row 3
+  // 1. Build guaranteed Spelunky-style winding main path from Row 0 down to Row 3
   let cx = Math.floor(rnd() * COLS);
   const startRx = cx;
   let cy = 0;
@@ -406,10 +483,9 @@ export function generateFloor(depth: number, seed = Date.now()): GeneratedFloor 
     cy++;
     mainPath.add(`${cx},${cy}`);
   }
-  const exitRx = cx;
-  rooms[ROWS - 1][exitRx].role = 'exit';
+  rooms[ROWS - 1][cx].role = 'exit';
 
-  // 2. Connect ALL unvisited rooms into the cave network (spanning tree + extra loops)
+  // 2. Connect ALL unvisited rooms into the cave network (spanning tree first)
   const visited = new Set<string>(mainPath);
   while (visited.size < COLS * ROWS) {
     const candidates: { ax: number; ay: number; bx: number; by: number }[] = [];
@@ -451,17 +527,8 @@ export function generateFloor(depth: number, seed = Date.now()): GeneratedFloor 
     visited.add(`${pick.bx},${pick.by}`);
   }
 
-  // Add a few extra horizontal shortcuts for flowy exploration
-  for (let ry = 0; ry < ROWS; ry++) {
-    for (let rx = 0; rx < COLS - 1; rx++) {
-      if (rnd() < 0.35) {
-        rooms[ry][rx].openR = true;
-        rooms[ry][rx + 1].openL = true;
-      }
-    }
-  }
-
-  // 3. Assign special Dungeon, Boss Vault & Motherlode Mine rooms
+  // 3. Assign Boss Vault far from start (preferring dead-end / low-degree deep chambers!)
+  computeDistances(rooms, startRx, 0);
   const sideRooms: RoomMeta[] = [];
   for (let ry = 0; ry < ROWS; ry++) {
     for (let rx = 0; rx < COLS; rx++) {
@@ -469,174 +536,430 @@ export function generateFloor(depth: number, seed = Date.now()): GeneratedFloor 
       if (rm.role === 'cavern') sideRooms.push(rm);
     }
   }
-  // Shuffle sideRooms
-  for (let i = sideRooms.length - 1; i > 0; i--) {
-    const j = Math.floor(rnd() * (i + 1));
-    [sideRooms[i], sideRooms[j]] = [sideRooms[j], sideRooms[i]];
-  }
-  if (sideRooms[0]) sideRooms[0].role = 'boss';
-  if (sideRooms[1]) sideRooms[1].role = 'dungeon';
-  if (sideRooms[2]) sideRooms[2].role = 'dungeon';
-  if (sideRooms[3]) sideRooms[3].role = 'mine';
-  if (sideRooms[4]) sideRooms[4].role = 'mine';
+  // Prefer low degree (dramatic sanctum) + deep row + far BFS distance from start
+  const bossCandidates = [...sideRooms].sort((a, b) => {
+    const scoreA = a.dist * 2.2 + a.ry * 1.4 - degreeOf(a) * 2.6 + (rnd() - 0.5) * 0.8;
+    const scoreB = b.dist * 2.2 + b.ry * 1.4 - degreeOf(b) * 2.6 + (rnd() - 0.5) * 0.8;
+    return scoreB - scoreA;
+  });
+  const bossRoom = bossCandidates.find((r) => r.dist >= 2) ?? bossCandidates[0];
+  if (bossRoom) bossRoom.role = 'boss';
 
-  // 4. Carve each room interior
+  // Add a few extra horizontal shortcut loops for flowy exploration,
+  // but NEVER punch extra shortcuts into the Boss Vault so its entry stays dramatic!
+  for (let ry = 0; ry < ROWS; ry++) {
+    for (let rx = 0; rx < COLS - 1; rx++) {
+      const L = rooms[ry][rx];
+      const R = rooms[ry][rx + 1];
+      if (L.role === 'boss' || R.role === 'boss') continue;
+      if (rnd() < 0.28) {
+        L.openR = true;
+        R.openL = true;
+      }
+    }
+  }
+
+  // Assign Dungeon vaults & Motherlode mines to remaining side rooms
+  const rest = sideRooms.filter((r) => r.role === 'cavern');
+  for (let i = rest.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [rest[i], rest[j]] = [rest[j], rest[i]];
+  }
+  // Prefer deeper rooms for dungeons
+  rest.sort((a, b) => (b.dist >= 2 ? 1 : 0) - (a.dist >= 2 ? 1 : 0));
+  if (rest[0]) rest[0].role = 'dungeon';
+  if (rest[1]) rest[1].role = 'dungeon';
+  if (rest[2]) rest[2].role = 'mine';
+  if (rest[3]) rest[3].role = 'mine';
+
+  // Helper: checks if local tile x is inside doorway or central drop-shaft safe zone
+  const inShaft = (lx: number) => lx >= SHAFT_X - 1 && lx <= SHAFT_X + SHAFT_W;
+  const pickSafeFloorX = (rm: RoomMeta, ox: number, oy: number, prefer: 'left' | 'right' | 'center' | 'any'): number => {
+    const minL = rm.openL ? 9 : 4;
+    const maxR = rm.openR ? RW - 10 : RW - 5;
+    const pool: number[] = [];
+    for (let lx = minL; lx <= maxR; lx++) {
+      if ((rm.openU || rm.openD) && lx >= SHAFT_X - 2 && lx <= SHAFT_X + SHAFT_W + 1) continue;
+      if (prefer === 'left' && lx > 16) continue;
+      if (prefer === 'right' && lx < RW - 17) continue;
+      if (prefer === 'center' && (lx < 12 || lx > RW - 13)) continue;
+      if (
+        get(g, ox + lx, oy + STAND_Y) === '.' &&
+        get(g, ox + lx, oy + STAND_Y - 1) === '.' &&
+        get(g, ox + lx, oy + FLOOR_Y) !== '.'
+      ) {
+        pool.push(lx);
+      }
+    }
+    if (!pool.length) {
+      for (let lx = minL; lx <= maxR; lx++) {
+        if (get(g, ox + lx, oy + STAND_Y) === '.' && get(g, ox + lx, oy + FLOOR_Y) !== '.') {
+          return ox + lx;
+        }
+      }
+      return ox + Math.floor((minL + maxR) / 2);
+    }
+    return ox + pool[Math.floor(rnd() * pool.length)];
+  };
+
+  // Embed an ore cluster safely inside solid '#' rock
+  const embedOre = (ox: number, oy: number, vx: number, vy: number, oreCh: string, len = 3) => {
+    const half = Math.floor(len / 2);
+    for (let dx = -half; dx <= half; dx++) {
+      const lx = vx + dx;
+      if (lx < 2 || lx >= RW - 2) continue;
+      if (inShaft(lx)) continue;
+      const tx = ox + lx;
+      const ty = oy + vy;
+      if (get(g, tx, ty) === '#' && rnd() < 0.85) {
+        put(g, tx, ty, oreCh);
+      }
+    }
+  };
+
+  // 4. Carve each spacious 42x24 chamber
+  const flatRooms: FloorRoom[] = [];
   for (let ry = 0; ry < ROWS; ry++) {
     for (let rx = 0; rx < COLS; rx++) {
       const rm = rooms[ry][rx];
-      const ox = 2 + rx * RW;
-      const oy = 2 + ry * RH;
+      const ox = PAD + rx * RW;
+      const oy = PAD + ry * RH;
       const isDungeon = rm.role === 'dungeon' || rm.role === 'boss';
 
+      flatRooms.push({
+        id: ry * COLS + rx,
+        rx,
+        ry,
+        tx: ox,
+        ty: oy,
+        tw: RW,
+        th: RH,
+        role: rm.role,
+        openL: rm.openL,
+        openR: rm.openR,
+        openU: rm.openU,
+        openD: rm.openD,
+      });
+
       if (isDungeon) {
-        // Frame room in Ancient Dungeon Bricks 'D' + Dungeon masonry backwall
+        // Grand Ancient Dungeon Brick chamber + masonry backwall
         rect(bw, ox, oy, RW, RH, 'd');
         rect(g, ox, oy, RW, RH, 'D');
         rect(g, ox + 2, oy + 2, RW - 4, RH - 4, '.');
-        // Decorative upper catwalks (3 tiles above floor oy + 11 -> oy + 8)
-        rect(g, ox + 4, oy + 8, 5, 1, '=');
-        rect(g, ox + RW - 9, oy + 8, 5, 1, '=');
-        put(g, ox + 3, oy + 5, 't');
-        put(g, ox + RW - 4, oy + 5, 't');
-      } else {
-        // Organic cavern room
-        rect(g, ox + 2, oy + 2, RW - 4, RH - 4, '.');
-        // Rough organic ceiling & floor pockets
-        for (let xx = 2; xx < RW - 2; xx++) {
-          if (rnd() < 0.32 && !(rm.openU && xx >= 7 && xx <= 14)) put(g, ox + xx, oy + 2, '#');
-          if (rnd() < 0.22 && xx > 5 && xx < RW - 6 && !rm.openD) put(g, ox + xx, oy + RH - 3, '#');
-        }
-        // Mid-air ledges / bridges (3 tiles above floor -> oy + 8)
-        if (rnd() < 0.75 && !rm.openU && !rm.openD) {
-          const lx = ox + 4 + Math.floor(rnd() * 4);
-          const lw = 5 + Math.floor(rnd() * 5);
-          rect(g, lx, oy + 8, lw, 1, rnd() < 0.6 ? '=' : '#');
-        }
-      }
 
-      // Embed ore veins along ceiling/walls/floor of room (avoiding central shaft x = ox+8..ox+13)
-      const oreClusters = rm.role === 'mine' ? 5 : isDungeon ? 1 : 2 + Math.floor(rnd() * 2);
-      for (let oc = 0; oc < oreClusters; oc++) {
-        const oreCh = pickOreChar(depth, rnd);
-        const vx = ox + 2 + Math.floor(rnd() * (RW - 4));
-        const vy = rnd() < 0.5 ? oy + 1 : oy + RH - 2;
-        for (let dx = -1; dx <= 1; dx++) {
-          const tx = vx + dx;
-          if (tx >= ox + 8 && tx <= ox + 13) continue;
-          if (get(g, tx, vy) === '#' && rnd() < 0.8) {
-            put(g, tx, vy, oreCh);
+        // Sculpted vaulted upper corners for grand silhouette
+        rect(g, ox + 2, oy + 2, 3, 2, 'D');
+        rect(g, ox + 2, oy + 4, 1, 2, 'D');
+        rect(g, ox + RW - 5, oy + 2, 3, 2, 'D');
+        rect(g, ox + RW - 3, oy + 4, 1, 2, 'D');
+
+        // Symmetrical multi-level arena catwalks (every 3 tiles vertically -> effortless jumps!)
+        rect(g, ox + 5, oy + FLOOR_Y - 3, 8, 1, '=');
+        rect(g, ox + RW - 13, oy + FLOOR_Y - 3, 8, 1, '=');
+        rect(g, ox + 9, oy + FLOOR_Y - 6, 7, 1, '=');
+        rect(g, ox + RW - 16, oy + FLOOR_Y - 6, 7, 1, '=');
+        if (!rm.openU && !rm.openD) {
+          rect(g, ox + 16, oy + FLOOR_Y - 9, 10, 1, '=');
+        }
+
+        // Decorative high ceiling arches / sconces
+        rect(g, ox + 11, oy + 2, 2, 3, 'D');
+        rect(g, ox + RW - 13, oy + 2, 2, 3, 'D');
+        put(g, ox + 7, oy + FLOOR_Y - 8, 't');
+        put(g, ox + RW - 8, oy + FLOOR_Y - 8, 't');
+        if (rm.role === 'boss') {
+          put(g, ox + 14, oy + 7, 't');
+          put(g, ox + RW - 15, oy + 7, 't');
+          // Decorative floor braziers framing the arena flanks (away from doors)
+          put(g, ox + 11, oy + STAND_Y, 't');
+          put(g, ox + RW - 12, oy + STAND_Y, 't');
+        }
+      } else {
+        // Organic spacious cavern room
+        rect(g, ox + 2, oy + 2, RW - 4, RH - 4, '.');
+
+        // Organic uneven rock ceiling ribs (leaving shaft clear)
+        for (let lx = 2; lx < RW - 2; lx++) {
+          if (rm.openU && inShaft(lx)) continue;
+          const edge = lx < 6 || lx >= RW - 6;
+          if (rnd() < (edge ? 0.65 : 0.42)) put(g, ox + lx, oy + 2, '#');
+          if (rnd() < (edge ? 0.45 : 0.2)) put(g, ox + lx, oy + 3, '#');
+          if (edge && rnd() < 0.35) put(g, ox + lx, oy + 4, '#');
+        }
+
+        // Organic low ceiling stalagmite/arch pockets on normal caverns
+        if (rm.role === 'cavern') {
+          const variant = Math.floor(rnd() * 4);
+          const hasShaft = rm.openU || rm.openD;
+
+          if (variant === 0) {
+            // Sunken Grotto: raised flank stone shelves + wooden mid-bridges
+            rect(g, ox + 6, oy + FLOOR_Y - 3, 8, 1, '=');
+            rect(g, ox + RW - 14, oy + FLOOR_Y - 3, 8, 1, '=');
+            rect(g, ox + 4, oy + FLOOR_Y - 6, 7, 1, '#');
+            rect(g, ox + RW - 11, oy + FLOOR_Y - 6, 7, 1, '#');
+            if (!hasShaft) {
+              rect(g, ox + 15, oy + FLOOR_Y - 5, 12, 1, '=');
+              rect(g, ox + 17, oy + FLOOR_Y - 8, 8, 1, '=');
+            } else {
+              rect(g, ox + 8, oy + FLOOR_Y - 9, 8, 1, '=');
+              rect(g, ox + RW - 16, oy + FLOOR_Y - 9, 8, 1, '=');
+            }
+          } else if (variant === 1) {
+            // Stepped Terraces rising toward an elevated treasure span
+            rect(g, ox + 8, oy + FLOOR_Y - 2, 5, 2, '#');
+            rect(g, ox + RW - 13, oy + FLOOR_Y - 2, 5, 2, '#');
+            rect(g, ox + 11, oy + FLOOR_Y - 5, 6, 1, '=');
+            rect(g, ox + RW - 17, oy + FLOOR_Y - 5, 6, 1, '=');
+            rect(g, ox + 5, oy + FLOOR_Y - 8, 8, 1, '=');
+            rect(g, ox + RW - 13, oy + FLOOR_Y - 8, 8, 1, '=');
+            if (!hasShaft) {
+              rect(g, ox + 16, oy + FLOOR_Y - 8, 10, 1, '#');
+              rect(g, ox + 17, oy + FLOOR_Y - 11, 8, 1, '=');
+            }
+          } else if (variant === 2) {
+            // Pillared Chasm: rock columns framing multi-tier timber catwalks
+            rect(g, ox + 12, oy + 5, 2, 7, '#');
+            rect(g, ox + RW - 14, oy + 5, 2, 7, '#');
+            rect(g, ox + 5, oy + FLOOR_Y - 3, 9, 1, '=');
+            rect(g, ox + RW - 14, oy + FLOOR_Y - 3, 9, 1, '=');
+            rect(g, ox + 9, oy + FLOOR_Y - 6, 7, 1, '=');
+            rect(g, ox + RW - 16, oy + FLOOR_Y - 6, 7, 1, '=');
+            rect(g, ox + 4, oy + 11, 8, 1, '=');
+            rect(g, ox + RW - 12, oy + 11, 8, 1, '=');
+            if (!hasShaft) {
+              rect(g, ox + 16, oy + FLOOR_Y - 4, 10, 1, '=');
+              if (rnd() < 0.55) {
+                rect(g, ox + 19, oy + FLOOR_Y - 10, 4, 1, 'c'); // crumbling bridge!
+              }
+            }
+          } else {
+            // Twin Alcoves: high rock galleries reachable via bounce shroom or steps
+            rect(g, ox + 3, oy + 11, 10, 2, '#');
+            rect(g, ox + RW - 13, oy + 11, 10, 2, '#');
+            rect(g, ox + 6, oy + FLOOR_Y - 3, 6, 1, '=');
+            rect(g, ox + 10, oy + FLOOR_Y - 6, 6, 1, '=');
+            rect(g, ox + RW - 12, oy + FLOOR_Y - 3, 6, 1, '=');
+            rect(g, ox + RW - 16, oy + FLOOR_Y - 6, 6, 1, '=');
+            put(g, ox + 14, oy + STAND_Y, 'b'); // bounce shroom shortcut!
           }
         }
       }
 
-      // Role-specific solid floor bases BEFORE carving doors & shafts
+      // Solid role-specific floor bases before carving doors & shafts
       if (rm.role === 'start') {
-        rect(g, ox + 3, oy + RH - 4, RW - 6, 2, '.');
-        rect(g, ox + 3, oy + RH - 2, RW - 6, 2, '#');
+        rect(g, ox + 2, oy + FLOOR_Y - 4, RW - 4, 4, '.');
+        rect(g, ox + 2, oy + FLOOR_Y, RW - 4, 2, '#');
+        // Cozy upper shelf in start room with starter ore & crate
+        rect(g, ox + 6, oy + FLOOR_Y - 3, 7, 1, '=');
+        rect(g, ox + RW - 14, oy + FLOOR_Y - 3, 8, 1, '=');
+        rect(g, ox + RW - 12, oy + FLOOR_Y - 6, 8, 1, '=');
       } else if (rm.role === 'exit') {
-        rect(g, ox + 3, oy + RH - 4, RW - 6, 2, '.');
-        rect(g, ox + 3, oy + RH - 2, RW - 6, 2, 'D');
+        rect(bw, ox + 12, oy + 10, RW - 24, FLOOR_Y - 10, 'd');
+        rect(g, ox + 2, oy + FLOOR_Y - 4, RW - 4, 4, '.');
+        rect(g, ox + 2, oy + FLOOR_Y, RW - 4, 2, 'D');
+        rect(g, ox + 6, oy + FLOOR_Y - 3, 7, 1, '=');
+        rect(g, ox + RW - 13, oy + FLOOR_Y - 3, 7, 1, '=');
+        rect(g, ox + 10, oy + FLOOR_Y - 6, 6, 1, '=');
+        rect(g, ox + RW - 16, oy + FLOOR_Y - 6, 6, 1, '=');
       } else if (rm.role === 'boss' || rm.role === 'dungeon') {
-        rect(g, ox + 3, oy + RH - 3, RW - 6, 1, '.');
-        rect(g, ox + 3, oy + RH - 2, RW - 6, 2, 'D');
+        rect(g, ox + 2, oy + FLOOR_Y - 2, RW - 4, 2, '.');
+        rect(g, ox + 2, oy + FLOOR_Y, RW - 4, 2, 'D');
+      } else if (rm.role === 'mine') {
+        rect(g, ox + 2, oy + FLOOR_Y, RW - 4, 2, '#');
+        // Multi-tier timber mining decks (every 3-4 tiles for crisp climbing)
+        rect(g, ox + 4, oy + FLOOR_Y - 3, 12, 1, '=');
+        rect(g, ox + RW - 16, oy + FLOOR_Y - 3, 12, 1, '=');
+        rect(g, ox + 6, oy + FLOOR_Y - 6, RW - 12, 1, '=');
+        rect(g, ox + 4, oy + FLOOR_Y - 9, 13, 1, '=');
+        rect(g, ox + RW - 17, oy + FLOOR_Y - 9, 13, 1, '=');
+        rect(g, ox + 8, oy + FLOOR_Y - 12, RW - 16, 1, '=');
+        // Embedded rock ore pillars inside the mine!
+        rect(g, ox + 3, oy + 5, 3, 4, '#');
+        rect(g, ox + RW - 6, oy + 5, 3, 4, '#');
       }
 
-      // Carve flush horizontal doors (oy + 6 .. oy + 10) & wide vertical shafts AFTER floor setup!
-      if (rm.openL) rect(g, ox, oy + 6, 4, 5, '.');
-      if (rm.openR) rect(g, ox + RW - 4, oy + 6, 4, 5, '.');
-      if (rm.openU) rect(g, ox + 8, oy, 6, 4, '.');
-      if (rm.openD) rect(g, ox + 8, oy + RH - 4, 6, 4, '.');
+      // Embed ore veins along ceiling, floor & inner shelves
+      const oreClusters = rm.role === 'mine' ? 9 : isDungeon ? 1 : 3 + Math.floor(rnd() * 3);
+      for (let oc = 0; oc < oreClusters; oc++) {
+        const oreCh = pickOreChar(depth, rnd);
+        const vx = 4 + Math.floor(rnd() * (RW - 8));
+        const vy = rnd() < 0.55 ? 1 : FLOOR_Y;
+        embedOre(ox, oy, vx, vy, oreCh, rm.role === 'mine' ? 4 : 3);
+      }
+      if (rm.role === 'mine') {
+        // Rich seams in side wall & upper rock pillars
+        for (let py = 5; py <= 8; py++) {
+          put(g, ox + 5, oy + py, pickOreChar(depth, rnd));
+          put(g, ox + RW - 6, oy + py, pickOreChar(depth, rnd));
+        }
+        embedOre(ox, oy, 7, 2, pickOreChar(depth, rnd), 3);
+        embedOre(ox, oy, RW - 8, 2, pickOreChar(depth, rnd), 3);
+      }
 
-      // Guarantee <= 3-tile vertical scaffolding steps up & down every shaft!
+      // Carve flush horizontal doorways (6 tiles tall above FLOOR_Y: oy+16 .. oy+21)
+      if (rm.openL) rect(g, ox, oy + FLOOR_Y - 6, 5, 6, '.');
+      if (rm.openR) rect(g, ox + RW - 5, oy + FLOOR_Y - 6, 5, 6, '.');
+
+      // Carve wide centered vertical shafts AFTER floor setup
+      if (rm.openU) rect(g, ox + SHAFT_X, oy, SHAFT_W, 5, '.');
+      if (rm.openD) rect(g, ox + SHAFT_X, oy + RH - 5, SHAFT_W, 5, '.');
+
+      // Guarantee <= 3-tile vertical scaffolding steps spanning every open shaft (including across room seams)!
       if (rm.openU || rm.openD) {
         if (rm.openU) {
-          rect(g, ox + 8, oy, 6, 1, '=');
-          rect(g, ox + 8, oy + 3, 6, 1, '=');
+          rect(g, ox + SHAFT_X, oy, SHAFT_W, 1, '=');
+          rect(g, ox + SHAFT_X, oy + 3, SHAFT_W, 1, '=');
         }
-        rect(g, ox + 7, oy + 6, 8, 1, '=');
-        rect(g, ox + 7, oy + 9, 8, 1, '=');
-        if (rm.openD) rect(g, ox + 8, oy + RH - 2, 6, 1, '=');
+        const steps = rm.openU ? [6, 9, 12, 15, 18, 20] : [10, 13, 16, 19];
+        for (const sy of steps) {
+          rect(g, ox + SHAFT_X - 1, oy + sy, SHAFT_W + 2, 1, '=');
+        }
+        if (rm.openD) {
+          rect(g, ox + SHAFT_X, oy + FLOOR_Y, SHAFT_W, 1, '=');
+        }
       }
 
-      // Place stations, chests & monsters safely on solid flanks (ox+4..ox+7 and ox+14..ox+17)
+      // 5. Place stations, chests, props & monsters safely away from doorways
       if (rm.role === 'start') {
-        put(g, ox + 5, oy + RH - 3, 'U'); // Return Rope Lift
-        put(g, ox + 6, oy + RH - 3, 'S'); // Player Spawn
-        put(g, ox + 4, oy + RH - 3, 't'); // Welcome wall torch
-        put(g, ox + 16, oy + RH - 3, 'B'); // Starter crate
+        const spawnLx = rm.openL ? 11 : 8;
+        put(g, ox + spawnLx - 1, oy + STAND_Y, 'U'); // Return Rope Lift
+        put(g, ox + spawnLx, oy + STAND_Y, 'S'); // Player Spawn
+        put(g, ox + spawnLx - 2, oy + STAND_Y, 't'); // Welcome wall torch
+        put(g, ox + spawnLx + 3, oy + STAND_Y, 't');
+        put(g, ox + RW - 9, oy + FLOOR_Y - 7, 'B'); // Starter crate on upper shelf
+        put(g, ox + RW - 8, oy + FLOOR_Y - 7, 'B');
+        embedOre(ox, oy, RW - 10, 1, '1', 3); // Guaranteed starter coal
       } else if (rm.role === 'exit') {
-        put(g, ox + 15, oy + RH - 3, 'E'); // Deeper Stairs on solid right flank!
-        put(g, ox + 14, oy + RH - 3, 't');
-        put(g, ox + 17, oy + RH - 3, 't');
+        const exitLx = rm.openR ? 13 : RW - 10;
+        put(g, ox + exitLx, oy + STAND_Y, 'E');
+        put(g, ox + exitLx - 2, oy + STAND_Y, 't');
+        put(g, ox + exitLx + 2, oy + STAND_Y, 't');
+        const guardX = pickSafeFloorX(rm, ox, oy, rm.openR ? 'right' : 'left');
         enemies.push({
           kind: depth >= 2 ? 'skeleton' : 'spider',
-          tx: ox + 6,
-          ty: oy + RH - 3,
+          tx: guardX,
+          ty: oy + STAND_Y,
           elite: pickEliteAffix(rnd),
         });
+        enemies.push({
+          kind: 'bat',
+          tx: ox + (exitLx > RW / 2 ? 12 : RW - 13),
+          ty: oy + 6,
+        });
       } else if (rm.role === 'boss') {
-        chests.push({ tx: ox + 16, ty: oy + RH - 3, tier: 'boss' });
-        put(g, ox + 4, oy + RH - 3, 'B');
-        put(g, ox + 5, oy + RH - 3, 'B');
+        // Place boss & chest away from whichever doorway or drop-shaft leads in!
+        const entryLeft = rm.openL && !rm.openR;
+        const entryRight = rm.openR && !rm.openL;
+        const bossLx = entryLeft ? RW - 16 : entryRight ? 13 : rm.openU || rm.openD ? RW - 15 : 20;
+        const bossTx = ox + bossLx;
+        const chestTx = ox + (entryLeft ? RW - 7 : entryRight ? 6 : bossLx > 20 ? RW - 7 : 6);
+        chests.push({ tx: chestTx, ty: oy + STAND_Y, tier: 'boss' });
+        put(g, ox + (entryLeft ? RW - 5 : 4), oy + STAND_Y, 'B');
+        put(g, ox + (entryLeft ? RW - 6 : 5), oy + STAND_Y, 'B');
         enemies.push({
           kind: 'golem',
-          tx: ox + 6,
-          ty: oy + RH - 4,
+          tx: bossTx,
+          ty: oy + STAND_Y - 1,
           elite: pickEliteAffix(rnd),
           isBoss: true,
         });
-        enemies.push({ kind: 'necro', tx: ox + 15, ty: oy + 5 });
+        // Supporting necrolyte on upper catwalk opposite entry
+        enemies.push({
+          kind: 'necro',
+          tx: ox + (entryLeft ? RW - 13 : 11),
+          ty: oy + FLOOR_Y - 7,
+        });
       } else if (rm.role === 'dungeon') {
-        chests.push({ tx: ox + 15, ty: oy + RH - 3, tier: 'dungeon' });
-        put(g, ox + 4, oy + RH - 3, 'B');
-        put(g, ox + 17, oy + RH - 3, 'B');
+        const chestOnRight = !rm.openR || rm.openL;
+        chests.push({ tx: ox + (chestOnRight ? RW - 11 : 10), ty: oy + FLOOR_Y - 4, tier: 'dungeon' });
+        put(g, ox + 7, oy + FLOOR_Y - 4, 'B');
+        put(g, ox + RW - 8, oy + FLOOR_Y - 4, 'B');
         enemies.push({
           kind: 'skeleton',
-          tx: ox + 6,
-          ty: oy + RH - 3,
-          elite: rnd() < 0.55 ? pickEliteAffix(rnd) : undefined,
+          tx: pickSafeFloorX(rm, ox, oy, 'left'),
+          ty: oy + STAND_Y,
+          elite: rnd() < 0.6 ? pickEliteAffix(rnd) : undefined,
         });
-        enemies.push({ kind: 'necro', tx: ox + 15, ty: oy + 5 });
-        if (rnd() < 0.7) enemies.push({ kind: 'skeleton', tx: ox + 14, ty: oy + RH - 3 });
+        enemies.push({
+          kind: 'necro',
+          tx: ox + (chestOnRight ? RW - 14 : 12),
+          ty: oy + FLOOR_Y - 7,
+        });
+        enemies.push({
+          kind: depth >= 2 ? 'skeleton' : 'spider',
+          tx: pickSafeFloorX(rm, ox, oy, 'right'),
+          ty: oy + STAND_Y,
+        });
       } else if (rm.role === 'mine') {
-        rect(g, ox + 4, oy + 6, RW - 8, 1, '=');
-        put(g, ox + 5, oy + RH - 3, 'b'); // Bounce shroom!
-        put(g, ox + 5, oy + 5, 'B');
-        put(g, ox + 6, oy + 5, 'B');
-        if (rnd() < 0.85) chests.push({ tx: ox + 15, ty: oy + 5, tier: 'wooden' });
-        enemies.push({ kind: pickCavernEnemy(depth, rnd), tx: ox + 6, ty: oy + RH - 4 });
-        enemies.push({ kind: 'bat', tx: ox + 15, ty: oy + 3 });
+        put(g, ox + 10, oy + STAND_Y, 'b'); // Left bounce shroom
+        put(g, ox + RW - 11, oy + STAND_Y, 'b'); // Right bounce shroom
+        put(g, ox + 10, oy + FLOOR_Y - 7, 'B');
+        put(g, ox + 11, oy + FLOOR_Y - 7, 'B');
+        put(g, ox + RW - 11, oy + FLOOR_Y - 10, 'B');
+        if (rnd() < 0.9) chests.push({ tx: ox + RW - 14, ty: oy + FLOOR_Y - 13, tier: 'wooden' });
+        put(g, ox + 13, oy + STAND_Y, 'm');
+        put(g, ox + RW - 14, oy + STAND_Y, 'm');
+        enemies.push({ kind: pickCavernEnemy(depth, rnd), tx: pickSafeFloorX(rm, ox, oy, 'left'), ty: oy + STAND_Y - 1 });
+        enemies.push({ kind: pickCavernEnemy(depth, rnd), tx: pickSafeFloorX(rm, ox, oy, 'right'), ty: oy + STAND_Y - 1 });
+        enemies.push({ kind: 'bat', tx: ox + 13, ty: oy + 5 });
       } else {
-        if (rnd() < 0.55) {
-          const mx = rnd() < 0.5 ? ox + 5 : ox + 15;
-          if (get(g, mx, oy + RH - 3) === '.' && get(g, mx, oy + RH - 2) === '#') {
-            put(g, mx, oy + RH - 3, 'm');
+        // Organic cavern props
+        for (let m = 0; m < 2; m++) {
+          if (rnd() < 0.65) {
+            const mx = m === 0 ? ox + 8 + Math.floor(rnd() * 6) : ox + RW - 14 + Math.floor(rnd() * 6);
+            if (get(g, mx, oy + STAND_Y) === '.' && get(g, mx, oy + FLOOR_Y) === '#') {
+              put(g, mx, oy + STAND_Y, 'm');
+            }
           }
         }
-        if (rnd() < 0.45) {
-          const bx = rnd() < 0.5 ? ox + 6 : ox + 16;
-          if (get(g, bx, oy + RH - 3) === '.' && get(g, bx, oy + RH - 2) === '#') {
-            put(g, bx, oy + RH - 3, 'B');
+        if (rnd() < 0.6) {
+          const bx = rnd() < 0.5 ? ox + 9 : ox + RW - 10;
+          if (get(g, bx, oy + STAND_Y) === '.' && get(g, bx, oy + FLOOR_Y) === '#') {
+            put(g, bx, oy + STAND_Y, 'B');
           }
         }
-        if (rnd() < 0.2 && !rm.openD) {
-          const sx = ox + 6;
-          if (get(g, sx, oy + RH - 3) === '.' && get(g, sx, oy + RH - 2) === '#') {
-            put(g, sx, oy + RH - 3, '^');
+        if (rnd() < 0.3 && !rm.openD) {
+          const sx = ox + 16 + Math.floor(rnd() * 8);
+          if (get(g, sx, oy + STAND_Y) === '.' && get(g, sx, oy + FLOOR_Y) === '#') {
+            put(g, sx, oy + STAND_Y, '^');
+            if (get(g, sx + 1, oy + STAND_Y) === '.' && get(g, sx + 1, oy + FLOOR_Y) === '#') {
+              put(g, sx + 1, oy + STAND_Y, '^');
+            }
           }
         }
-        if (rnd() < 0.24) {
-          const cxChest = ox + 15;
-          if (get(g, cxChest, oy + RH - 3) === '.' && get(g, cxChest, oy + RH - 2) === '#') {
-            chests.push({ tx: cxChest, ty: oy + RH - 3, tier: 'wooden' });
+        if (rnd() < 0.32) {
+          const cxChest = rnd() < 0.5 ? ox + 8 : ox + RW - 9;
+          const cyChest = get(g, cxChest, oy + FLOOR_Y - 6) === '=' || get(g, cxChest, oy + FLOOR_Y - 6) === '#'
+            ? oy + FLOOR_Y - 7
+            : oy + STAND_Y;
+          if (get(g, cxChest, cyChest) === '.') {
+            chests.push({ tx: cxChest, ty: cyChest, tier: 'wooden' });
           }
         }
 
-        const count = 2 + (rnd() < 0.45 ? 1 : 0);
+        const count = 2 + (rnd() < 0.65 ? 1 : 0);
         for (let k = 0; k < count; k++) {
           const kind = pickCavernEnemy(depth, rnd);
-          const ex = k % 2 === 0 ? ox + 5 + Math.floor(rnd() * 3) : ox + 14 + Math.floor(rnd() * 3);
-          const ey = kind === 'bat' ? oy + 3 : oy + RH - 4;
+          const pref = k === 0 ? 'left' : k === 1 ? 'right' : 'center';
+          let ex: number;
+          let ey: number;
+          if (kind === 'bat') {
+            ex = ox + 20;
+            ey = oy + 6;
+            for (let tries = 0; tries < 16; tries++) {
+              const cxBat = ox + 8 + Math.floor(rnd() * (RW - 16));
+              const cyBat = oy + 5 + Math.floor(rnd() * 4);
+              if (get(g, cxBat, cyBat) === '.' && get(g, cxBat + 1, cyBat) === '.') {
+                ex = cxBat;
+                ey = cyBat;
+                break;
+              }
+            }
+          } else {
+            ex = pickSafeFloorX(rm, ox, oy, pref);
+            ey = oy + STAND_Y - 1;
+          }
           const elite = rnd() < 0.1 + depth * 0.03 ? pickEliteAffix(rnd) : undefined;
           enemies.push({ kind, tx: ex, ty: ey, elite });
         }
@@ -655,5 +978,11 @@ export function generateFloor(depth: number, seed = Date.now()): GeneratedFloor 
     chests,
     signs,
     surfaceLightCutoffX: null,
+    rooms: flatRooms,
+    roomCols: COLS,
+    roomRows: ROWS,
+    roomW: RW,
+    roomH: RH,
+    roomPad: PAD,
   };
 }

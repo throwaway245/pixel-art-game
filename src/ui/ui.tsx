@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { memo, useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 import { drawIcon } from '../game/icons';
 
 /** One "native pixel" of the 320x180 game view, as a CSS length. */
@@ -57,7 +57,7 @@ export const INSET: CSSProperties = {
 };
 
 /** Renders one of the 8x8 pixel icons at an integer multiple of the native pixel size. */
-export function PixelIcon({
+export const PixelIcon = memo(function PixelIcon({
   name,
   scale = 2,
   style,
@@ -91,7 +91,7 @@ export function PixelIcon({
       }}
     />
   );
-}
+});
 
 type Tone = 'amber' | 'green' | 'ghost' | 'crimson' | 'purple' | 'cyan';
 

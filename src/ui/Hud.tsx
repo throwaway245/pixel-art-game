@@ -259,6 +259,20 @@ export function Hud({
             {hud.floorCleared ? 'ALL CLEAR' : `${hud.enemiesAlive}/${hud.enemiesTotal} LEFT`}
           </div>
         )}
+        {hud.settings.showFps && (
+          <div
+            style={{
+              fontSize: fs(1.8),
+              color: hud.fps >= 58 ? C.green : C.amber,
+              background: 'rgba(12, 9, 20, 0.78)',
+              border: `${u(0.4)} solid ${C.line2}`,
+              padding: `${u(0.5)} ${u(1.2)}`,
+              marginTop: u(0.9),
+            }}
+          >
+            {hud.fps} FPS · {hud.frameMs.toFixed(1)}MS
+          </div>
+        )}
         <div style={{ marginTop: u(2.5), width: u(62), display: 'flex', flexDirection: 'column', gap: u(1.4) }}>
           {hud.rpg.contracts.map((c) => (
             <div

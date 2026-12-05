@@ -123,6 +123,32 @@ export function iconRows(name: string): string[] {
 
 export const ICON_SIZE = 8;
 
+const iconCache = new Map<string, HTMLCanvasElement>();
+
+function getCachedIcon(name: string, tint?: string): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const key = tint ? `${name}|${tint}` : name;
+  const hit = iconCache.get(key);
+  if (hit) return hit;
+  const rows = iconRows(name);
+  const c = document.createElement('canvas');
+  c.width = ICON_SIZE;
+  c.height = ICON_SIZE;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    for (let colIdx = 0; colIdx < row.length; colIdx++) {
+      const ch = row[colIdx];
+      if (ch === '.') continue;
+      g.fillStyle = tint && ch !== 'k' ? tint : (ICON_PAL[ch] ?? '#ff00ff');
+      g.fillRect(colIdx, r, 1, 1);
+    }
+  }
+  if (iconCache.size < 256) iconCache.set(key, c);
+  return c;
+}
+
 export function drawIcon(
   ctx: CanvasRenderingContext2D,
   name: string,
@@ -131,9 +157,15 @@ export function drawIcon(
   scale = 1,
   tint?: string
 ) {
-  const rows = iconRows(name);
   const rx = Math.round(x);
   const ry = Math.round(y);
+  const cached = getCachedIcon(name, tint);
+  if (cached) {
+    if (scale === 1) ctx.drawImage(cached, rx, ry);
+    else ctx.drawImage(cached, rx, ry, ICON_SIZE * scale, ICON_SIZE * scale);
+    return;
+  }
+  const rows = iconRows(name);
   for (let r = 0; r < rows.length; r++) {
     const row = rows[r];
     for (let c = 0; c < row.length; c++) {

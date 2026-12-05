@@ -181,7 +181,10 @@ export function MapModal({ game, onClose }: { game: Game; onClose: () => void })
         }
       />
       <div className="flex flex-1 items-center justify-center overflow-hidden" style={INSET}>
-        <canvas ref={ref} style={{ width: u(270), height: 'auto', imageRendering: 'pixelated', display: 'block' }} />
+        <canvas
+          ref={ref}
+          style={{ width: '100%', height: '100%', objectFit: 'contain', imageRendering: 'pixelated', display: 'block' }}
+        />
       </div>
       <div className="flex items-center justify-center" style={{ gap: u(4), marginTop: u(2), fontSize: fs(2), color: C.dim }}>
         {legend.map(([color, label]) => (
@@ -228,7 +231,9 @@ export function SettingsModal({ game, onClose }: { game: Game; onClose: () => vo
     ['sfx', 'SOUND FX'],
     ['shake', 'SCREEN SHAKE'],
     ['smoothCam', 'SMOOTH CAMERA'],
+    ['roomCam', 'ROOM CAMERA'],
     ['hints', 'HUD HOTBAR'],
+    ['showFps', 'FPS COUNTER'],
   ];
 
   return (
@@ -245,11 +250,11 @@ export function SettingsModal({ game, onClose }: { game: Game; onClose: () => vo
         <div className="flex flex-col justify-between" style={{ width: u(104), ...INSET }}>
           <div>
             <div style={{ fontSize: fs(2.6), color: C.amber, marginBottom: u(2) }}>OPTIONS</div>
-            <div className="flex flex-col" style={{ gap: u(1.8) }}>
+            <div className="flex flex-col" style={{ gap: u(1.2) }}>
               {options.map(([key, label]) => (
-                <div key={key} className="flex items-center justify-between" style={{ fontSize: fs(2.4) }}>
+                <div key={key} className="flex items-center justify-between" style={{ fontSize: fs(2.2) }}>
                   <span>{label}</span>
-                  <Btn tone={settings[key] ? 'green' : 'ghost'} size={2.2} onClick={() => toggle(key)} style={{ minWidth: u(18) }}>
+                  <Btn tone={settings[key] ? 'green' : 'ghost'} size={2} onClick={() => toggle(key)} style={{ minWidth: u(18) }}>
                     {settings[key] ? 'ON' : 'OFF'}
                   </Btn>
                 </div>

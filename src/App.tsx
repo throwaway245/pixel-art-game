@@ -96,15 +96,21 @@ export default function App() {
     setScreen('settings');
   };
 
-  // Poll engine HUD, toasts and station requests
+  // Poll engine HUD (dirty-checked to avoid idle React re-renders), minimap, toasts and station requests
   useEffect(() => {
+    let mmTick = 0;
     const id = window.setInterval(() => {
       const game = gameRef.current;
       if (!game) return;
-      const h = game.getHud();
-      hudRef.current = h;
-      if (screenRef.current === 'play') setHud(h);
-      if (minimapRef.current && screenRef.current === 'play') game.renderMinimap(minimapRef.current);
+      const playing = screenRef.current === 'play';
+      const changed = playing ? game.getHudIfChanged() : null;
+      if (changed) {
+        hudRef.current = changed;
+        setHud(changed);
+      }
+      if (playing && minimapRef.current && (mmTick++ & 1) === 0) {
+        game.renderMinimap(minimapRef.current);
+      }
 
       const evs = game.drainEvents();
       if (evs.length) {
@@ -115,13 +121,13 @@ export default function App() {
         }
       }
 
-      if (h.modalRequest && screenRef.current === 'play') {
-        const req = h.modalRequest;
+      const req = changed?.modalRequest;
+      if (req && playing) {
         game.clearModalRequest();
         if (req === 'forge' || req === 'bag') setScreen('bag');
         else if (req === 'skills' || req === 'lift' || req === 'map' || req === 'contracts' || req === 'pause') setScreen(req);
       }
-    }, 50);
+    }, 66);
     return () => window.clearInterval(id);
   }, [setScreen]);
 
