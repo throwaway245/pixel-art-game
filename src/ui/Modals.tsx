@@ -227,6 +227,7 @@ export function SettingsModal({ game, onClose }: { game: Game; onClose: () => vo
     ['music', 'MUSIC'],
     ['sfx', 'SOUND FX'],
     ['shake', 'SCREEN SHAKE'],
+    ['smoothCam', 'SMOOTH CAMERA'],
     ['hints', 'HUD HOTBAR'],
   ];
 

@@ -52,6 +52,7 @@ import {
   TORCH_B,
   TORCH_PAL,
   drawRows,
+  drawRowsFx,
   fillCircle,
   hash,
   playerPalette,
@@ -148,7 +149,7 @@ interface Player extends Body {
   dashTime: number;
   dirX: number;
   dirY: number;
-  trail: { x: number; y: number }[];
+  trail: { x: number; y: number; fx: number }[];
   coyote: number;
   jumpBuf: number;
   dashBuf: number;
@@ -160,11 +161,15 @@ interface Player extends Body {
   onGround: boolean;
   onWall: boolean;
   moving: boolean;
+  /** >0 = squash (landing), <0 = stretch (jumping). */
   squash: number;
+  /** Frames left of the turn-around "skid" animation. */
+  skid: number;
   runT: number;
   invuln: number;
   atkCd: number;
   atkAnim: number;
+  atkAnimMax: number;
   atkAngle: number;
   combo: number;
   comboReset: number;
@@ -320,6 +325,10 @@ function approach(v: number, target: number, step: number) {
   return Math.max(v - step, target);
 }
 
+function clamp(v: number, lo: number, hi: number) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
 function overlaps(a: Box, b: Box) {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
@@ -432,6 +441,8 @@ export class Game {
   private held = new Set<Action>();
   private pressed = new Set<Action>();
   private mouseDownLeft = false;
+  private stickUp = false;
+  private stickDown = false;
   private mouseWorldX = 0;
   private mouseWorldY = 0;
   private mouseScreenX = VIEW_W / 2;
@@ -487,6 +498,11 @@ export class Game {
   private shakeMag = 0;
   private camX = 0;
   private camY = 0;
+  /** Eased velocity/facing lookahead applied on top of the player-centered target. */
+  private camLookX = 0;
+  private camLookY = 0;
+  /** Landing impact dip (positive = pushed down), decays every frame. */
+  private camDip = 0;
   private snapCam = true;
   private frame = 0;
   private regenAcc = 0;
@@ -503,6 +519,7 @@ export class Game {
   private nearStation: HudState['nearStation'] = null;
   private padHeld = new Set<Action>();
   private virtualAxis = { x: 0, y: 0 };
+  private axisFromPad = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -599,6 +616,7 @@ export class Game {
   setVirtualAxis(x: number, y: number) {
     this.virtualAxis.x = x;
     this.virtualAxis.y = y;
+    this.axisFromPad = false;
   }
 
   private pollGamepad() {
@@ -625,6 +643,17 @@ export class Game {
       }
       const ax = gp.axes[0] ?? 0;
       const ay = gp.axes[1] ?? 0;
+      // Feed the analog stick into the same axis the touch stick uses, so movement
+      // is smooth and proportional (deadzone handled in updatePlayer).
+      if (Math.hypot(ax, ay) > 0.02) {
+        this.virtualAxis.x = ax;
+        this.virtualAxis.y = ay;
+        this.axisFromPad = true;
+      } else if (this.axisFromPad) {
+        this.virtualAxis.x = 0;
+        this.virtualAxis.y = 0;
+        this.axisFromPad = false;
+      }
       if (Math.abs(ax) > 0.4) sx = ax;
       if (Math.abs(ay) > 0.4) sy = ay;
     }
@@ -1027,10 +1056,12 @@ export class Game {
       onWall: false,
       moving: false,
       squash: 0,
+      skid: 0,
       runT: 0,
       invuln: 20,
       atkCd: 0,
       atkAnim: 0,
+      atkAnimMax: 9,
       atkAngle: 0,
       combo: 0,
       comboReset: 0,
@@ -1384,7 +1415,12 @@ export class Game {
 
   private update() {
     this.frame++;
-    if (this.shake > 0) this.shake--;
+    if (this.shake > 0) {
+      this.shake--;
+      // decay magnitude so screen shake tapers off smoothly instead of cutting out
+      this.shakeMag *= 0.84;
+      if (this.shakeMag < 0.05) this.shakeMag = 0;
+    }
     if (this.fadeIn > 0) this.fadeIn--;
     if (this.hurtFlash > 0) this.hurtFlash--;
     this.pollGamepad();
@@ -1547,9 +1583,25 @@ export class Game {
     if (dashPress) p.dashBuf = PHYS.dashBuffer;
     else if (p.dashBuf > 0) p.dashBuf--;
 
-    const ax = (held.has('right') ? 1 : 0) - (held.has('left') ? 1 : 0);
-    const ay = (held.has('down') ? 1 : 0) - (held.has('up') ? 1 : 0);
-    if (ax !== 0) p.facing = ax;
+    // Digital keys by default; an analog stick / touch stick (virtualAxis) overrides
+    // with a deadzone-remapped fractional axis so gamepad movement is smooth.
+    let ax = (held.has('right') ? 1 : 0) - (held.has('left') ? 1 : 0);
+    let ay = (held.has('down') ? 1 : 0) - (held.has('up') ? 1 : 0);
+    const axisLen = Math.hypot(this.virtualAxis.x, this.virtualAxis.y);
+    if (axisLen > 0.3) {
+      const dz = 0.3;
+      const remap = (v: number) => {
+        const a = Math.abs(v);
+        if (a <= dz) return 0;
+        return (Math.sign(v) * (a - dz)) / (1 - dz);
+      };
+      ax = clamp(remap(this.virtualAxis.x), -1, 1);
+      ay = clamp(remap(this.virtualAxis.y), -1, 1);
+    }
+    // analog stick tilt also aims the slash up/down
+    this.stickUp = ay < -0.45;
+    this.stickDown = ay > 0.45;
+    if (ax !== 0) p.facing = Math.sign(ax);
 
     if (p.state === 'dash') {
       this.updateDash();
@@ -1576,9 +1628,13 @@ export class Game {
     } else if (p.wallTimer > 0) {
       p.wallTimer--;
     }
-    const sliding = touch !== 0 && p.vy > 0 && ax === touch;
+    const sliding = touch !== 0 && p.vy > 0 && ax * touch > 0.4;
+    if (sliding && this.frame % 3 === 0) {
+      // dust trickling down the wall while sliding
+      this.burst(p.x + (touch > 0 ? p.w : 0), p.y + p.h - 2, 1, '#b9aed6', 0.5, 0.02, 1);
+    }
 
-    // Start 8-way Dash
+    // Start 8-way Dash (analog direction aware)
     if (p.dashBuf > 0 && p.dashesLeft > 0) {
       let dx = ax;
       let dy = ay;
@@ -1591,11 +1647,14 @@ export class Game {
       p.dashesLeft--;
       p.dashBuf = 0;
       p.jumpCut = false;
+      p.skid = 0;
+      p.squash = -2;
       p.invuln = Math.max(p.invuln, PHYS.dashTime + 4);
       p.trail = [];
       this.hitstop = 1;
       this.shake = 3;
       this.shakeMag = 1;
+      this.camDip = p.dirY * 0.8;
       this.sfx.play('dash');
       this.burst(pcx, pcy, 9, '#ffdca8', 1.5, 0, 1, true);
       return;
@@ -1604,6 +1663,13 @@ export class Game {
     // Horizontal run with Move Speed scaling
     const hasteBoost = (p.midasHasteTimer > 0 ? 1.18 : 1) * (p.rushTimer > 0 ? 1 + this.stats.rushSpeedPct : 1);
     const maxRun = PHYS.maxRun * this.stats.moveSpdMult * hasteBoost;
+    // Turn-around "skid": braking dust + a little squash when flipping direction at speed
+    if (onGround && ax !== 0 && p.vx !== 0 && Math.sign(ax) !== Math.sign(p.vx) && Math.abs(p.vx) > 1.35) {
+      p.skid = 6;
+      if (p.squash < 1) p.squash = 1;
+      this.burst(pcx, p.y + p.h, 5, '#cfc6e8', 1.0, 0.03, 1);
+    }
+    if (p.skid > 0) p.skid--;
     if (p.lockTimer > 0) {
       p.lockTimer--;
     } else if (ax !== 0) {
@@ -1612,10 +1678,12 @@ export class Game {
       p.vx = approach(p.vx, 0, onGround ? PHYS.groundFriction : PHYS.airFriction);
     }
 
-    // Gravity & Wall slide
+    // Gravity & Wall slide — with a light "apex hang" while holding jump near the top
     let maxFall = ay > 0 ? PHYS.fastFall : PHYS.maxFall;
     if (sliding) maxFall = PHYS.wallSlide;
-    p.vy = approach(p.vy, maxFall, PHYS.gravity);
+    const holdingJump = held.has('jump');
+    const g = p.vy > -1.3 && p.vy < 1.1 && holdingJump ? PHYS.gravity * 0.68 : PHYS.gravity;
+    p.vy = approach(p.vy, maxFall, g);
 
     // Drop through wooden platform '=' with S + Jump!
     if (p.jumpBuf > 0 && onGround && ay > 0) {
@@ -1640,9 +1708,11 @@ export class Game {
         p.coyote = 0;
         p.jumpBuf = 0;
         p.jumpCut = true;
-        p.squash = 3;
+        p.squash = -3; // stretch on takeoff
+        p.skid = 0;
+        this.camDip = -1.5; // camera breathes up
         this.sfx.play('jump');
-        this.burst(pcx, p.y + p.h, 5, '#d6cfeb', 0.8, 0.02, 1);
+        this.burst(pcx, p.y + p.h, 6, '#d6cfeb', 0.9, 0.02, 1);
       } else if (touch !== 0 || p.wallTimer > 0) {
         const wd = touch !== 0 ? touch : p.wallDir;
         p.vx = -wd * PHYS.wallJumpX;
@@ -1652,8 +1722,9 @@ export class Game {
         p.jumpBuf = 0;
         p.wallTimer = 0;
         p.jumpCut = true;
+        p.squash = -3;
         this.sfx.play('wallJump');
-        this.burst(p.x + (wd > 0 ? p.w : 0), pcy, 6, '#d6cfeb', 1.1, 0.02, 1);
+        this.burst(p.x + (wd > 0 ? p.w : 0), pcy, 7, '#d6cfeb', 1.2, 0.02, 1);
       }
     }
     if (p.jumpCut && !held.has('jump') && p.vy < PHYS.jumpCutSpeed) {
@@ -1664,18 +1735,23 @@ export class Game {
     const vyBefore = p.vy;
     if (this.moveX(p, p.vx)) p.vx = 0;
     if (this.moveY(p, p.vy, p.dropThru === 0)) {
-      if (vyBefore > 0) this.onLand();
+      if (vyBefore > 0) this.onLand(vyBefore);
       p.vy = 0;
     }
 
-    p.moving = ax !== 0 && onGround;
+    p.moving = Math.abs(p.vx) > 0.35 && onGround;
     if (p.moving) p.runT++;
+    // soft run dust while sprinting
+    if (p.moving && Math.abs(p.vx) > 1.55 && this.frame % 5 === 0) {
+      this.burst(pcx - p.facing * 3, p.y + p.h - 1, 1, '#b9aed6', 0.4, 0.012, 1);
+    }
     if (p.squash > 0) p.squash--;
+    else if (p.squash < 0) p.squash++;
 
     this.checkPlayerHazards();
   }
 
-  private onLand() {
+  private onLand(vy: number) {
     const p = this.p;
     const ty = Math.floor(Math.round(p.y + p.h) / TILE);
     const x0 = Math.floor(p.x / TILE);
@@ -1687,6 +1763,7 @@ export class Game {
         p.vy = PHYS.springSpeed;
         p.jumpCut = false;
         p.coyote = 0;
+        p.squash = -3; // spring launches with a stretch
         p.dashesLeft = this.stats.maxDashes;
         this.springSquash.set(k, 8);
         this.sfx.play('spring');
@@ -1697,14 +1774,32 @@ export class Game {
         this.crumbleShake.set(k, CRUMBLE_DELAY);
       }
     }
-    p.squash = 2;
+    // Impact-scaled landing feedback: squash, dust, camera dip, and a hard-landing thud
+    const impact = Math.max(0, vy);
+    p.squash = impact > 3.1 ? 4 : impact > 2.1 ? 3 : 2;
+    this.burst(p.x + p.w / 2, p.y + p.h, Math.min(12, 3 + Math.round(impact * 1.8)), '#cfc6e8', 0.5 + impact * 0.3, 0.03, 1);
+    if (impact > 3.3) {
+      this.camDip = Math.min(4.5, impact * 0.75);
+      this.shake = 4;
+      this.shakeMag = 1;
+    }
+    if (impact > 4.4) {
+      this.hitstop = 2;
+      this.camDip = 5;
+      this.shake = 5;
+      this.shakeMag = 1.5;
+    }
   }
 
   private updateDash() {
     const p = this.p;
     p.dashTime--;
-    p.trail.push({ x: p.x, y: p.y });
-    if (p.trail.length > 6) p.trail.shift();
+    p.trail.push({ x: p.x, y: p.y, fx: p.facing });
+    if (p.trail.length > 8) p.trail.shift();
+    // speed lines streaking behind the dash
+    if (this.frame % 2 === 0) {
+      this.burst(p.x + p.w / 2 - p.dirX * 0.7, p.y + p.h / 2 - p.dirY * 0.5, 1, '#ffe9c4', 0.5, 0, 1, true);
+    }
     const hx = this.moveX(p, p.dirX);
     const hy = this.moveY(p, p.dirY, false);
 
@@ -1721,9 +1816,12 @@ export class Game {
     if (p.dashTime <= 0 || hx || hy) {
       p.state = 'normal';
       p.trail = [];
-      p.vx = p.dirX !== 0 && !hx ? Math.sign(p.dirX) * 2.2 : 0;
-      p.vy = p.dirY < 0 && !hy ? -1.9 : p.dirY > 0 && !hy ? 1.8 : 0;
+      p.vx = p.dirX !== 0 && !hx ? Math.sign(p.dirX) * 2.3 : 0;
+      p.vy = p.dirY < 0 && !hy ? -2.0 : p.dirY > 0 && !hy ? 1.9 : 0;
       p.lockTimer = 0;
+      p.squash = 1;
+      // small kick of dust where the dash ends
+      this.burst(p.x + p.w / 2, p.y + p.h / 2, 4, '#ffdca8', 1.1, 0.02, 1, true);
     }
   }
 
@@ -1736,20 +1834,25 @@ export class Game {
     if (this.useMouseAim) {
       angle = Math.atan2(this.mouseWorldY - pcy, this.mouseWorldX - pcx);
       p.facing = Math.cos(angle) >= 0 ? 1 : -1;
-    } else if (this.held.has('up')) {
+    } else if (this.held.has('up') || this.stickUp) {
       angle = -Math.PI / 2;
-    } else if (this.held.has('down') && !p.onGround) {
+    } else if ((this.held.has('down') || this.stickDown) && !p.onGround) {
       angle = Math.PI / 2;
     }
 
     p.combo = (p.combo % 3) + 1;
     p.comboReset = 42;
     const hasteMult = this.stats.atkSpdMult * (p.midasHasteTimer > 0 ? 1.25 : 1);
-    p.atkCd = Math.max(7, Math.round(18 / hasteMult));
-    p.atkAnim = 9;
+    const isFinisher = p.combo === 3;
+    p.atkCd = Math.max(6, Math.round((isFinisher ? 20 : 17) / hasteMult));
+    p.atkAnimMax = isFinisher ? 13 : 9;
+    p.atkAnim = p.atkAnimMax;
     p.atkAngle = angle;
 
-    const isFinisher = p.combo === 3;
+    // small lunge into the swing so attacks have weight
+    p.vx = clamp(p.vx + Math.cos(angle) * 0.55, -PHYS.maxRun * 1.7, PHYS.maxRun * 1.7);
+    if (!p.onGround) p.vy = clamp(p.vy + Math.sin(angle) * 0.4, -PHYS.maxFall, PHYS.maxFall);
+
     this.sfx.play(isFinisher ? 'slashHeavy' : 'slash');
 
     const reach = (isFinisher ? 16 : 13) + this.stats.slashReach;
@@ -1837,10 +1940,10 @@ export class Game {
       vx = (dx / dist) * spd;
       vy = (dy / dist) * spd - 1.05; // natural ballistic arc compensation
       p.facing = dx >= 0 ? 1 : -1;
-    } else if (this.held.has('up')) {
+    } else if (this.held.has('up') || this.stickUp) {
       vx = p.facing * 1.6;
       vy = -3.9;
-    } else if (this.held.has('down')) {
+    } else if (this.held.has('down') || this.stickDown) {
       vx = p.facing * 0.9;
       vy = 0.6;
     }
@@ -2675,6 +2778,8 @@ export class Game {
     p.invuln = 38;
     p.vx = (p.x + 3 >= sourceX ? 1 : -1) * 2.2;
     p.vy = -2.2;
+    p.squash = 2;
+    this.hitstop = 2; // brief freeze — getting hit has weight
     this.sfx.play('hurt');
     this.shake = 6;
     this.shakeMag = 2;
@@ -2876,18 +2981,59 @@ export class Game {
     const p = this.p;
     const maxX = Math.max(0, this.lw * TILE - VIEW_W);
     const maxY = Math.max(0, this.lh * TILE - VIEW_H);
-    const targetX = p.x + p.w / 2 - VIEW_W / 2 + p.facing * 18;
-    const targetY = p.y + p.h / 2 - VIEW_H / 2 + 4;
-    const cx = Math.max(0, Math.min(maxX, targetX));
-    const cy = Math.max(0, Math.min(maxY, targetY));
+    const pcx = p.x + p.w / 2;
+    const pcy = p.y + p.h / 2;
+    const smooth = this.settings.smoothCam;
+
+    // Velocity + facing lookahead, itself eased so the camera never snaps.
+    // Dashing exaggerates the lookahead in the dash direction.
+    const evx = p.state === 'dash' ? p.dirX : p.vx;
+    const evy = p.state === 'dash' ? p.dirY : p.vy;
+    const dashBoost = p.state === 'dash' ? 1.7 : 1;
+    const wantX = clamp(p.facing * 9 + evx * 6.5, -30, 30) * dashBoost;
+    const wantY = clamp(evy * 4.2, -13, 19) + 3;
+    const lk = smooth ? 0.1 : 1;
+    this.camLookX += (wantX - this.camLookX) * lk;
+    this.camLookY += (wantY - this.camLookY) * lk;
+
+    // Landing dip impulse decays smoothly
+    this.camDip *= 0.85;
+    if (Math.abs(this.camDip) < 0.06) this.camDip = 0;
+
+    let tx = pcx - VIEW_W / 2 + this.camLookX;
+    let ty = pcy - VIEW_H / 2 + this.camLookY + this.camDip;
+
+    // Vertical deadzone while running on the ground: the camera doesn't bob with
+    // every little hop, but still follows jumps/falls via the velocity lookahead.
+    if (smooth && p.onGround && p.state !== 'dash' && Math.abs(pcy - (this.camY + VIEW_H / 2)) < 18) {
+      ty = this.camY;
+    }
+
+    const cx = clamp(tx, 0, maxX);
+    const cy = clamp(ty, 0, maxY);
+
     if (this.snapCam) {
       this.camX = cx;
       this.camY = cy;
+      this.camLookX = wantX;
+      this.camLookY = wantY;
       this.snapCam = false;
-    } else {
-      this.camX += (cx - this.camX) * 0.15;
-      this.camY += (cy - this.camY) * 0.15;
+      return;
     }
+    if (!smooth) {
+      // "classic" mode: simple fixed-rate follow
+      this.camX += (cx - this.camX) * 0.22;
+      this.camY += (cy - this.camY) * 0.22;
+      return;
+    }
+    // Proportional easing: chase fast when far away, settle gently when close.
+    // Separate per-axis rates make horizontal tracking snappier than vertical.
+    const dx = cx - this.camX;
+    const dy = cy - this.camY;
+    const kx = clamp(Math.abs(dx) * 0.05 + 0.06, 0.06, 0.5);
+    const ky = clamp(Math.abs(dy) * 0.045 + 0.05, 0.05, 0.42);
+    this.camX += dx * kx;
+    this.camY += dy * ky;
   }
 
   // ----- Ambient World Dressing ---------------------------------------------
@@ -3100,11 +3246,17 @@ export class Game {
     const p = this.p;
     if (p.atkAnim <= 0 || p.state === 'dead') return;
     const wpnTint = this.rpg.equipped.weapon?.visualTint ?? '#dce6ff';
-    const prog = 1 - p.atkAnim / 9;
-    const r = (p.combo === 3 ? 15 : 12) + this.stats.slashReach;
-    const a0 = p.atkAngle - 1.25 + prog * 1.1;
-    drawPixelArc(ctx, p.x + p.w / 2, p.y + p.h / 2, r, a0, a0 + 1.5, p.combo === 3 ? 4 : 3, wpnTint, 0.6);
-    drawPixelArc(ctx, p.x + p.w / 2, p.y + p.h / 2, r + 1, a0 + 0.2, a0 + 1.3, 1, '#ffffff', 0.95);
+    const pcx = p.x + p.w / 2;
+    const pcy = p.y + p.h / 2;
+    // ease-out sweep: fast at the start of the swing, soft at the end
+    const prog = 1 - p.atkAnim / Math.max(1, p.atkAnimMax);
+    const e = 1 - Math.pow(1 - prog, 2.4);
+    const fin = p.combo === 3;
+    const r = (fin ? 16 : 12) + this.stats.slashReach;
+    const a0 = p.atkAngle - 1.3 + e * 1.15;
+    drawPixelArc(ctx, pcx, pcy, r, a0, a0 + 1.55, fin ? 4 : 3, wpnTint, 0.55);
+    drawPixelArc(ctx, pcx, pcy, r + 1, a0 + 0.25, a0 + 1.35, 1, '#ffffff', 0.95);
+    if (fin) drawPixelArc(ctx, pcx, pcy, r + 3, a0 + 0.5, a0 + 1.2, 1, wpnTint, 0.35);
   }
 
   // ----- Rendering & Realistic Pixel Lighting ------------------------------
@@ -3467,13 +3619,14 @@ export class Game {
   private drawPlayer(ctx: CanvasRenderingContext2D) {
     const p = this.p;
     if (p.state === 'dead') return;
-    if (p.invuln > 0 && (this.frame & 2) === 0 && p.state !== 'dash') return;
 
     const armorTint = this.rpg.equipped.armor?.visualTint ?? '#d95368';
     const helmTint = this.rpg.equipped.helm?.visualTint ?? '#8d99ae';
     const lampTint = this.rpg.equipped.lantern?.visualTint ?? '#ffe380';
-    const pal = playerPalette(armorTint, helmTint, lampTint);
+    const wpnTint = this.rpg.equipped.weapon?.visualTint ?? '#dce6ff';
+    const pal = playerPalette(armorTint, helmTint, lampTint, wpnTint);
 
+    // Dash afterimages: fading ghosts stretched along the dash direction
     if (p.state === 'dash') {
       const ghost: Palette = {
         H: '#ffb85c',
@@ -3484,35 +3637,62 @@ export class Game {
         B: '#ff8533',
         G: '#ff8533',
         D: '#ff8533',
+        W: '#ffe9c4',
       };
       p.trail.forEach((t, i) => {
-        ctx.globalAlpha = ((i + 1) / (p.trail.length + 1)) * 0.42;
-        drawRows(ctx, PLAYER_POSES.air, ghost, Math.round(t.x) - 1, Math.round(t.y), p.facing < 0);
+        ctx.globalAlpha = ((i + 1) / (p.trail.length + 1)) * 0.4;
+        drawRowsFx(ctx, PLAYER_POSES.dash, ghost, Math.round(t.x) - 1, Math.round(t.y), t.fx < 0, -1);
       });
       ctx.globalAlpha = 1;
     }
 
+    // Invulnerability blink (dashing never blinks — i-frames stay visible)
+    if (p.invuln > 0 && (this.frame & 2) === 0 && p.state !== 'dash') return;
+
+    // ---- Animation state machine -------------------------------------------
     let pose = PLAYER_POSES.stand;
     let flip = p.facing < 0;
+    let dx = 0; // horizontal lean offset (in facing direction)
     if (p.atkAnim > 0) {
-      pose = PLAYER_POSES.slash;
+      const prog = 1 - p.atkAnim / Math.max(1, p.atkAnimMax);
+      const wind = prog < 0.42; // anticipation before the strike lands
+      const sin = Math.sin(p.atkAngle);
+      const up = sin < -0.45;
+      const down = sin > 0.45;
+      const fin = p.combo === 3;
+      if (fin) pose = wind ? PLAYER_POSES.slashFinWind : PLAYER_POSES.slashFin;
+      else if (up) pose = wind ? PLAYER_POSES.slashUpWind : PLAYER_POSES.slashUp;
+      else if (down) pose = wind ? PLAYER_POSES.slashDownWind : PLAYER_POSES.slashDown;
+      else pose = wind ? PLAYER_POSES.slashWind : PLAYER_POSES.slash;
+      dx = p.facing * (wind ? -1 : 1);
     } else if (p.state === 'dash') {
-      pose = PLAYER_POSES.air;
+      pose = PLAYER_POSES.dash;
+      dx = p.facing;
     } else if (!p.onGround) {
       if (p.onWall && p.vy > 0) {
         pose = PLAYER_POSES.slide;
         flip = p.wallDir < 0;
       } else {
-        pose = PLAYER_POSES.air;
+        pose = p.vy < -0.4 ? PLAYER_POSES.jump : PLAYER_POSES.fall;
       }
+    } else if (p.skid > 0) {
+      pose = PLAYER_POSES.runB;
+      dx = p.facing;
     } else if (p.moving) {
-      const fr = (p.runT >> 2) & 3;
-      pose = fr === 0 ? PLAYER_POSES.runA : fr === 2 ? PLAYER_POSES.runB : PLAYER_POSES.stand;
+      // run cycle speeds up with movement speed: A -> B -> C -> B
+      const spd = Math.min(1, Math.abs(p.vx) / Math.max(0.01, PHYS.maxRun * this.stats.moveSpdMult));
+      const shift = spd > 0.72 ? 1 : 2;
+      const fr = (p.runT >> shift) & 3;
+      pose = [PLAYER_POSES.runA, PLAYER_POSES.runB, PLAYER_POSES.runC, PLAYER_POSES.runB][fr];
+      dx = p.facing;
+    } else {
+      // idle: occasional blink + slow breathing bob
+      pose = (this.frame % 168) > 158 ? PLAYER_POSES.standBlink : PLAYER_POSES.stand;
     }
 
-    const sq = p.squash > 0 ? 1 : 0;
-    const bob = !p.moving && p.onGround && p.atkAnim <= 0 && (this.frame >> 5) & 1 ? 1 : 0;
-    drawRows(ctx, pose, pal, Math.round(p.x) - 1, Math.round(p.y) + sq + bob, flip);
+    const bob = !p.moving && p.onGround && p.atkAnim <= 0 && p.state !== 'dash' && Math.sin(this.frame * 0.05) > 0.55 ? 1 : 0;
+    // squash > 0 compresses (landing), squash < 0 stretches (jumping) — feet stay planted
+    drawRowsFx(ctx, pose, pal, Math.round(p.x) - 1 + dx, Math.round(p.y) + bob, flip, p.squash);
   }
 
   private drawDrop(ctx: CanvasRenderingContext2D, d: WorldDrop) {

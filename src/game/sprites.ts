@@ -30,25 +30,42 @@ export function drawRows(
   }
 }
 
-// --- Player: The Delver (8x10) with helm lamp, cloak, and belt lantern ---
+// --- Player: The Delver (8x10) with helm lamp, cloak, belt and sword (W) ---
 const P_HEAD = [
   '..HHHH..',
-  '.HHHHLL.',
+  '.HHHLLL.',
   '.HSSSSH.',
   '.HSESES.',
   '..CCCC..',
 ];
 
+const P_HEAD_BLINK = ['..HHHH..', '.HHHLLL.', '.HSSSSH.', '.HSSSSS.', '..CCCC..'];
+
+const P_TORSO = ['CCBBBBCC', '.GBBBBG.', '..BBBB..'];
+const P_LEGS_STAND = ['..D..D..', '..D..D..'];
+
 export const PLAYER_POSES = {
-  stand: [...P_HEAD, '.CBBBBC.', '.GBBBBL.', '..BBBB..', '..D..D..', '..D..D..'],
-  runA: [...P_HEAD, '.CBBBBC.', '.GBBBBL.', '..BBBB..', '.DD..D..', '.D...DD.'],
-  runB: [...P_HEAD, '.CBBBBC.', '.GBBBBL.', '..BBBB..', '..D.DD..', '..DD....'],
-  air: [...P_HEAD, 'CCBBBBCC', '.GBBBBL.', '..BBBB..', '.D....D.', 'D......D'],
-  slide: [...P_HEAD, '.BBBBCC.', 'BBBBBBC.', '.BBBBBL.', 'DD......', 'D.......'],
-  slash: [...P_HEAD, 'CCBBBB..', '.GBBBBL.', '..BBBB..', '.D...DD.', 'D.....D.'],
+  stand: [...P_HEAD, ...P_TORSO, ...P_LEGS_STAND],
+  standBlink: [...P_HEAD_BLINK, ...P_TORSO, ...P_LEGS_STAND],
+  runA: [...P_HEAD, ...P_TORSO, '.D...D..', 'D.....D.'],
+  runB: [...P_HEAD, ...P_TORSO, '...DD...', '...DD...'],
+  runC: [...P_HEAD, ...P_TORSO, '..D...D.', '.D.....D'],
+  jump: [...P_HEAD, ...P_TORSO, '.D....D.', 'D......D'],
+  fall: [...P_HEAD, 'C.BBBB.C', '.GBBBG..', '..BBBB..', '..DD....', '..D.D...'],
+  slide: [...P_HEAD, '.BBBBCC.', 'BBBBBBC.', '.BBBBBG.', 'DD......', 'D.......'],
+  dash: [...P_HEAD, ...P_TORSO, 'DD......', '.D......'],
+  // Slash: wind-up (sword back) then strike (sword forward), with up / down / finisher variants
+  slashWind: [...P_HEAD, 'CCWBBB..', '.WBBBB..', '..BBBB..', ...P_LEGS_STAND],
+  slash: [...P_HEAD, '.CBBBBWW', '.GBBBBG.', '..BBBB..', '..D..D..', '.D....D.'],
+  slashUpWind: [...P_HEAD, 'CCBBBB..', '.WBBBB..', '..WBBB..', ...P_LEGS_STAND],
+  slashUp: ['..HHHH..', '.HHHLLL.', '.HSSSSH.', '.HSESEW.', '..CCCCW.', '.CBBBBW.', '.GBBBBG.', '..BBBB..', ...P_LEGS_STAND],
+  slashDownWind: [...P_HEAD.slice(0, 4), 'W.CCCC..', 'WWBBBBCC', '.GBBBBG.', '..BBBB..', ...P_LEGS_STAND],
+  slashDown: [...P_HEAD, '.CBBBB..', '.GBBBBW.', '..BBBW..', ...P_LEGS_STAND],
+  slashFinWind: [...P_HEAD, 'CCWBBB..', 'W.WBBB..', '..BBBB..', ...P_LEGS_STAND],
+  slashFin: [...P_HEAD, '.CBBBWWW', '.GBBBBG.', '..BBBB..', '.D...D..', 'D.....D.'],
 };
 
-export function playerPalette(cloak: string, helmColor = '#8d99ae', lampGlow = '#ffe380'): Palette {
+export function playerPalette(cloak: string, helmColor = '#8d99ae', lampGlow = '#ffe380', weapon = '#dce6ff'): Palette {
   return {
     H: helmColor,
     L: lampGlow,
@@ -58,7 +75,62 @@ export function playerPalette(cloak: string, helmColor = '#8d99ae', lampGlow = '
     B: '#3a3454',
     G: '#8f6239',
     D: '#1d192b',
+    W: weapon,
   };
+}
+
+function drawRowAt(
+  ctx: CanvasRenderingContext2D,
+  row: string,
+  pal: Palette,
+  rx: number,
+  ry: number,
+  flip: boolean
+) {
+  for (let c = 0; c < row.length; c++) {
+    const col = pal[row[c]];
+    if (!col) continue;
+    const px = flip ? row.length - 1 - c : c;
+    ctx.fillStyle = col;
+    ctx.fillRect(rx + px, ry, 1, 1);
+  }
+}
+
+/**
+ * Like drawRows, but with integer squash & stretch: squash > 0 compresses the sprite
+ * (drops a middle row, feet stay planted), squash < 0 stretches it (duplicates a middle
+ * row). Keeps pixels crisp — no sub-pixel blurring.
+ */
+export function drawRowsFx(
+  ctx: CanvasRenderingContext2D,
+  rows: string[],
+  pal: Palette,
+  x: number,
+  y: number,
+  flip = false,
+  squash = 0
+) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  const h = rows.length;
+  if (squash > 0) {
+    const mid = h >> 1;
+    for (let r = 0; r < h; r++) {
+      if (r === mid) continue;
+      drawRowAt(ctx, rows[r], pal, rx, ry + 1 + (r > mid ? r - 1 : r), flip);
+    }
+    return;
+  }
+  if (squash < 0) {
+    const mid = h >> 1;
+    for (let r = 0; r < h; r++) {
+      const dr = r > mid ? r + 1 : r;
+      drawRowAt(ctx, rows[r], pal, rx, ry - 1 + dr, flip);
+      if (r === mid) drawRowAt(ctx, rows[r], pal, rx, ry + dr, flip);
+    }
+    return;
+  }
+  for (let r = 0; r < h; r++) drawRowAt(ctx, rows[r], pal, rx, ry + r, flip);
 }
 
 // --- Thrown / Placed Torch (4x7) ---

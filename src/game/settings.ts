@@ -3,10 +3,11 @@ export interface Settings {
   sfx: boolean;
   shake: boolean;
   hints: boolean;
+  smoothCam: boolean;
 }
 
-const KEY = 'emberdelve-settings-v2';
-const DEFAULTS: Settings = { music: true, sfx: true, shake: true, hints: true };
+const KEY = 'emberdelve-settings-v3';
+const DEFAULTS: Settings = { music: true, sfx: true, shake: true, hints: true, smoothCam: true };
 
 export function loadSettings(): Settings {
   try {
