@@ -17,7 +17,7 @@ import {
   type RpgState,
   type SkillNode,
 } from '../game/rpg';
-import { Btn, C, KeyCap, PixelIcon, u } from './ui';
+import { Btn, C, KeyCap, PixelIcon, fs, u } from './ui';
 
 // A node badge is drawn on a tiny canvas, then scaled up with nearest-neighbour filtering.
 const NODE_PX = 22;
@@ -240,12 +240,12 @@ export function SkillTree({
       >
         <div className="flex items-center" style={{ gap: u(4) }}>
           <PixelIcon name="star" scale={3} />
-          <span style={{ fontSize: u(5.2), color: C.gold }}>DELVER SKILL TREE</span>
-          <span style={{ fontSize: u(2.8), color: C.dim }}>LVL {rpg.level}</span>
+          <span style={{ fontSize: fs(5.2), color: C.gold }}>DELVER SKILL TREE</span>
+          <span style={{ fontSize: fs(2.8), color: C.dim }}>LVL {rpg.level}</span>
           <span
             className={rpg.skillPoints > 0 ? 'pulse-pixel' : ''}
             style={{
-              fontSize: u(3.2),
+              fontSize: fs(3.2),
               color: rpg.skillPoints > 0 ? '#1f1204' : C.faint,
               background: rpg.skillPoints > 0 ? C.gold : '#1f1a2e',
               padding: `${u(1.2)} ${u(2.5)}`,
@@ -254,7 +254,7 @@ export function SkillTree({
           >
             {rpg.skillPoints} POINT{rpg.skillPoints === 1 ? '' : 'S'} AVAILABLE
           </span>
-          <span style={{ fontSize: u(2.6), color: C.faint }}>{spent} SPENT</span>
+          <span style={{ fontSize: fs(2.6), color: C.faint }}>{spent} SPENT</span>
         </div>
         <div className="flex items-center" style={{ gap: u(2) }}>
           {confirmRespec ? (
@@ -381,7 +381,7 @@ export function SkillTree({
                 <span
                   style={{
                     display: 'inline-block',
-                    fontSize: u(15),
+                    fontSize: fs(15),
                     color: BRANCH_INFO[br].color,
                     background: 'rgba(8, 6, 14, 0.86)',
                     padding: `${u(3)} ${u(7)}`,
@@ -450,8 +450,8 @@ export function SkillTree({
             <div className="flex items-center" style={{ gap: u(3) }}>
               <NodeBadge node={node} state={state} rank={rank} selected={false} scale={0.62} />
               <div>
-                <div style={{ fontSize: u(3.5), color: info.color, lineHeight: 1.3 }}>{node.name.toUpperCase()}</div>
-                <div style={{ fontSize: u(2.2), color: C.dim, marginTop: u(1) }}>
+                <div style={{ fontSize: fs(3.5), color: info.color, lineHeight: 1.3 }}>{node.name.toUpperCase()}</div>
+                <div style={{ fontSize: fs(2.2), color: C.dim, marginTop: u(1) }}>
                   {node.id === ROOT_ID ? 'ROOT' : node.id === 'ascendant' ? 'CAPSTONE' : node.keystone ? 'KEYSTONE' : `TIER ${node.tier} ${info.title}`}
                 </div>
               </div>
@@ -468,12 +468,12 @@ export function SkillTree({
                   }}
                 />
               ))}
-              <span style={{ fontSize: u(2.4), color: C.dim, marginLeft: u(1.5) }}>
+              <span style={{ fontSize: fs(2.4), color: C.dim, marginLeft: u(1.5) }}>
                 RANK {rank}/{node.maxRank}
               </span>
             </div>
 
-            <div style={{ marginTop: u(3), fontSize: u(2.5), lineHeight: 1.7 }}>
+            <div style={{ marginTop: u(3), fontSize: fs(2.5), lineHeight: 1.16 }}>
               {rank > 0 && (
                 <div style={{ color: C.text }}>
                   <span style={{ color: C.green }}>NOW: </span>
@@ -490,7 +490,7 @@ export function SkillTree({
             </div>
 
             {node.reqs.length > 0 && node.id !== ROOT_ID && (
-              <div style={{ marginTop: u(3), fontSize: u(2.2), color: C.dim, lineHeight: 1.8 }}>
+              <div style={{ marginTop: u(3), fontSize: fs(2.2), color: C.dim, lineHeight: 1.22 }}>
                 <div style={{ color: reqsMet(rpg, node) ? C.green : C.amber }}>
                   REQUIRES {node.reqCount > 1 ? `${node.reqCount} OF:` : node.reqs.length > 1 ? 'ANY 1 OF:' : ''}
                 </div>
@@ -507,7 +507,7 @@ export function SkillTree({
             )}
 
             {state === 'locked' && route.length > 0 && (
-              <div style={{ marginTop: u(3), fontSize: u(2.1), color: C.faint, lineHeight: 1.7 }}>
+              <div style={{ marginTop: u(3), fontSize: fs(2.1), color: C.faint, lineHeight: 1.16 }}>
                 PATH: {route.map((nm) => nm.toUpperCase()).join(' > ')}
               </div>
             )}
@@ -515,7 +515,7 @@ export function SkillTree({
 
           <div className="flex flex-col" style={{ gap: u(2) }}>
             {node.id === ROOT_ID ? (
-              <div style={{ fontSize: u(2.3), color: C.dim, lineHeight: 1.7 }}>
+              <div style={{ fontSize: fs(2.3), color: C.dim, lineHeight: 1.16 }}>
                 Every branch grows from here. Spend points on the glowing nodes above it.
               </div>
             ) : (
@@ -540,7 +540,7 @@ export function SkillTree({
                 </Btn>
               </>
             )}
-            <div style={{ fontSize: u(1.8), color: C.faint, lineHeight: 1.9 }}>
+            <div style={{ fontSize: fs(1.8), color: C.faint, lineHeight: 1.29 }}>
               CLICK NODE: +1 RANK • SHIFT / RIGHT-CLICK: REFUND
               <br />
               DRAG: PAN • SCROLL: ZOOM • HOVER: SHOW PATH

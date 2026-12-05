@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@import "@fontsource/tiny5/latin-400.css";
+@import "@fontsource/tiny5/latin-ext-400.css";
 
 html,
 body,
@@ -14,9 +16,22 @@ canvas {
   image-rendering: pixelated;
 }
 
-.pixel {
-  font-family: 'Press Start 2P', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+/*
+ * Tiny5 is a true 5px-cap bitmap face on an 8px em grid — the same visual language as the
+ * 4x5 font drawn inside the canvas. UI font sizes are snapped to whole design pixels (see fs()).
+ */
+body,
+.pixel,
+button,
+input {
+  font-family: 'Tiny5', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  font-weight: 400;
   letter-spacing: 0;
+  font-synthesis: none;
+  font-kerning: none;
+  -webkit-font-smoothing: none;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeSpeed;
 }
 
 .pulse-pixel {

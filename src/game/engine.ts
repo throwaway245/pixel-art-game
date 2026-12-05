@@ -1,4 +1,5 @@
 import {
+  CAM,
   CRUMBLE_DELAY,
   CRUMBLE_RESPAWN,
   MATERIAL_INFO,
@@ -12,6 +13,7 @@ import {
   VIEW_H,
   VIEW_W,
   type MaterialId,
+  type Rarity,
 } from './constants';
 import {
   generateFloor,
@@ -73,6 +75,7 @@ import {
   MAX_UPGRADE,
   ROOT_ID,
   SKILL_BY_ID,
+  SKILL_NODES,
   SLOT_ICON,
   canAllocate,
   canRefund,
@@ -334,6 +337,54 @@ export interface HudState {
 
 export const MAX_BAG_SIZE = 28;
 
+/** Live debug / cheat switches. Purely in-memory: they reset on reload. */
+export interface DebugFlags {
+  god: boolean;
+  infinite: boolean;
+  oneHit: boolean;
+  freezeEnemies: boolean;
+  fly: boolean;
+  clickTeleport: boolean;
+  hitboxes: boolean;
+  overlay: boolean;
+  /** Halts the simulation; use debugStep() to advance one tick at a time. */
+  freeze: boolean;
+  timeScale: number;
+}
+
+export const DEBUG_DEFAULTS: DebugFlags = {
+  god: false,
+  infinite: false,
+  oneHit: false,
+  freezeEnemies: false,
+  fly: false,
+  clickTeleport: false,
+  hitboxes: false,
+  overlay: false,
+  freeze: false,
+  timeScale: 1,
+};
+
+export interface DebugInfo {
+  fps: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  state: string;
+  onGround: boolean;
+  onWall: boolean;
+  camX: number;
+  camY: number;
+  enemies: number;
+  drops: number;
+  particles: number;
+  torches: number;
+  frame: number;
+  levelW: number;
+  levelH: number;
+}
+
 // ---------------------------------------------------------------------------
 // Math Helpers
 // ---------------------------------------------------------------------------
@@ -534,6 +585,11 @@ export class Game {
   private lastTime = 0;
   private acc = 0;
   paused = true;
+  /** Debug / cheat switches (see DebugFlags). */
+  debug: DebugFlags = { ...DEBUG_DEFAULTS };
+  private debugStepReq = 0;
+  private fpsEma = 60;
+  private spawnPt = { x: 80, y: 120 };
 
   // RPG Persistent State
   private rpg: RpgState;
@@ -777,6 +833,10 @@ export class Game {
     this.music.unlock();
     this.updateMouseFromClient(clientX, clientY);
     this.useMouseAim = true;
+    if (this.debug.clickTeleport && button === 0) {
+      this.debugTeleport(this.mouseWorldX - this.p.w / 2, this.mouseWorldY - this.p.h / 2);
+      return;
+    }
     if (button === 0) {
       this.mouseDownLeft = true;
       this.pressed.add('attack');
@@ -1101,6 +1161,7 @@ export class Game {
         }
       }
     }
+    this.spawnPt = { ...spawn };
     this.buildDecor();
 
     for (const cs of this.floor.chests) {
@@ -1488,17 +1549,26 @@ export class Game {
     if (!this.running) return;
     let dt = Math.min(0.1, Math.max(0, (now - this.lastTime) / 1000));
     this.lastTime = now;
+    if (dt > 0) this.fpsEma += (Math.min(240, 1 / dt) - this.fpsEma) * 0.08;
     // Frame times on a 60 / 120 Hz display wobble around the fixed step. Snapping them stops
     // the accumulator from occasionally running 0 or 2 simulation steps in a frame, which
     // shows up as a tiny hitch in otherwise smooth movement.
     if (Math.abs(dt - STEP) < 0.0025) dt = STEP;
     else if (Math.abs(dt - STEP / 2) < 0.0012) dt = STEP / 2;
-    if (!this.paused) {
-      this.acc += dt;
-      while (this.acc >= STEP) {
+    if (!this.paused && this.debug.freeze) {
+      this.acc = 0;
+      while (this.debugStepReq > 0) {
+        this.debugStepReq--;
+        this.update();
+      }
+    } else if (!this.paused) {
+      this.acc += dt * this.debug.timeScale;
+      let guard = 0;
+      while (this.acc >= STEP && guard++ < 8) {
         this.update();
         this.acc -= STEP;
       }
+      if (guard >= 8) this.acc = 0;
     } else {
       this.frame++;
     }
@@ -1531,6 +1601,8 @@ export class Game {
       this.updateTexts();
       return;
     }
+
+    if (this.debug.infinite) this.applyInfiniteResources();
 
     this.tickWorldTimers();
     this.updateTorches();
@@ -1697,6 +1769,28 @@ export class Game {
     this.stickDown = ay > 0.45;
     if (ax !== 0) p.facing = Math.sign(ax);
 
+    // Debug fly / noclip: glide freely through the level.
+    if (this.debug.fly) {
+      const sp = held.has('dash') ? 5.2 : 2.6;
+      p.vx = approach(p.vx, ax * sp, 0.9);
+      p.vy = approach(p.vy, ay * sp, 0.9);
+      p.rx += p.vx;
+      p.ry += p.vy;
+      const mx = Math.round(p.rx);
+      const my = Math.round(p.ry);
+      p.x += mx;
+      p.y += my;
+      p.rx -= mx;
+      p.ry -= my;
+      p.state = 'normal';
+      p.onGround = false;
+      p.onWall = false;
+      p.coyote = 0;
+      p.dashTime = 0;
+      p.dashesLeft = this.stats.maxDashes;
+      return;
+    }
+
     if (p.state === 'dash') {
       this.updateDash();
       this.checkPlayerHazards();
@@ -1818,7 +1912,9 @@ export class Game {
     if (!onGround) {
       let maxFall = ay > 0 ? PHYS.fastFall : PHYS.maxFall;
       if (sliding) maxFall = PHYS.wallSlide;
-      const g = p.vy > -1.3 && p.vy < 1.1 && holdingJump ? PHYS.gravity * 0.68 : PHYS.gravity;
+      // Heavier on the way down than on the way up, with only a brief hang at the apex.
+      let g = PHYS.gravity * (p.vy > 0 ? PHYS.fallGravityMult : 1);
+      if (p.vy > -1.3 && p.vy < 1.1 && holdingJump) g = PHYS.gravity * PHYS.apexHang;
       p.vy = approach(p.vy, maxFall, g);
     }
 
@@ -1963,14 +2059,14 @@ export class Game {
     const p = this.p;
     const impact = Math.max(0, vy);
     if (impact < 0.6) return; // stepped onto ground or spawned in place: no fanfare
-    p.squash = impact > 3.1 ? 8 : impact > 2.1 ? 6 : 4;
+    p.squash = impact > 3.7 ? 8 : impact > 2.6 ? 6 : 4;
     this.dust(p.x + p.w / 2, p.y + p.h, Math.min(10, 2 + Math.round(impact * 1.7)), 0, 0.75 + impact * 0.2);
-    if (impact > 3.3) {
-      this.camDip = Math.min(4.5, impact * 0.75);
+    if (impact > 3.9) {
+      this.camDip = Math.min(4.5, impact * 0.6);
       this.shake = 4;
       this.shakeMag = 1;
     }
-    if (impact > 4.4) {
+    if (impact > 4.9) {
       this.hitstop = 2;
       this.camDip = 5;
       this.shake = 5;
@@ -2633,6 +2729,7 @@ export class Game {
   // ----- Enemy AI & Combat Resolution --------------------------------------
 
   private updateEnemies() {
+    if (this.debug.freezeEnemies) return;
     const p = this.p;
     const pcx = p.x + p.w / 2;
     const pcy = p.y + p.h / 2;
@@ -2889,6 +2986,7 @@ export class Game {
 
   private damageEnemy(e: Enemy, rawDmg: number, knockDir: number, isBurn = false) {
     if (e.dead) return;
+    if (this.debug.oneHit && !isBurn) rawDmg = 1e7;
     let dmg = Math.max(1, Math.round(rawDmg * (0.92 + Math.random() * 0.16)));
     if (!isBurn) {
       // Battle Trance: stronger as health drops. Executioner: finish wounded foes.
@@ -3061,7 +3159,7 @@ export class Game {
 
   private hurtPlayer(rawDmg: number, sourceX: number, attacker?: Enemy) {
     const p = this.p;
-    if (p.state === 'dead' || p.invuln > 0) return;
+    if (p.state === 'dead' || p.invuln > 0 || this.debug.god) return;
     const totalDef = this.stats.def + (this.nearHearth ? this.stats.hearthDefBonus : 0);
     const dmg = Math.max(1, Math.round(rawDmg * (100 / (100 + totalDef * 3.5)) - totalDef * 0.25));
     p.hp -= dmg;
@@ -3312,14 +3410,15 @@ export class Game {
     const evx = p.state === 'dash' ? p.dirX : p.vx;
     const evy = p.state === 'dash' ? p.dirY : p.vy;
     const dashBoost = p.state === 'dash' ? 1.7 : 1;
-    const wantX = clamp(p.facing * 9 + evx * 6.5, -30, 30) * dashBoost;
-    const wantY = clamp(evy * 4.2, -13, 19) + 3;
-    const lk = smooth ? 0.1 : 1;
+    const wantX = clamp(p.facing * 8 + evx * 5.5, -26, 26) * dashBoost;
+    const wantY = clamp(evy * 3.4, -11, 17) + 3;
+    // Lookahead is eased, but quickly: a slow ease here is what made the view drift behind the hero.
+    const lk = smooth ? CAM.lookRate : 1;
     this.camLookX += (wantX - this.camLookX) * lk;
-    this.camLookY += (wantY - this.camLookY) * lk;
+    this.camLookY += (wantY - this.camLookY) * (smooth ? CAM.lookRate * 0.8 : 1);
 
-    // Landing dip impulse decays smoothly
-    this.camDip *= 0.85;
+    // Landing dip impulse decays quickly so the view settles with the hero
+    this.camDip *= 0.78;
     if (Math.abs(this.camDip) < 0.06) this.camDip = 0;
 
     let tx = pcx - VIEW_W / 2 + this.camLookX;
@@ -3327,7 +3426,7 @@ export class Game {
 
     // Vertical deadzone while running on the ground: the camera doesn't bob with
     // every little hop, but still follows jumps/falls via the velocity lookahead.
-    if (smooth && p.onGround && p.state !== 'dash' && Math.abs(pcy - (this.camY + VIEW_H / 2)) < 18) {
+    if (smooth && p.onGround && p.state !== 'dash' && Math.abs(pcy - (this.camY + VIEW_H / 2)) < CAM.groundDeadzone) {
       ty = this.camY;
     }
 
@@ -3344,18 +3443,25 @@ export class Game {
     }
     if (!smooth) {
       // "classic" mode: simple fixed-rate follow
-      this.camX += (cx - this.camX) * 0.22;
-      this.camY += (cy - this.camY) * 0.22;
+      this.camX += (cx - this.camX) * 0.35;
+      this.camY += (cy - this.camY) * 0.35;
       return;
     }
-    // Proportional easing: chase fast when far away, settle gently when close.
-    // Separate per-axis rates make horizontal tracking snappier than vertical.
-    const dx = cx - this.camX;
-    const dy = cy - this.camY;
-    const kx = clamp(Math.abs(dx) * 0.05 + 0.06, 0.06, 0.5);
-    const ky = clamp(Math.abs(dy) * 0.045 + 0.05, 0.05, 0.42);
+    // Stiff proportional follow: a firm base rate so the camera reacts the instant the hero
+    // moves (no soft start), a rate that grows with distance, and a hard cap on how far it
+    // may ever trail. That keeps the hero planted in frame instead of floating about.
+    let dx = cx - this.camX;
+    let dy = cy - this.camY;
+    const kx = clamp(Math.abs(dx) * 0.08 + CAM.followBaseX, CAM.followBaseX, 0.65);
+    const ky = clamp(Math.abs(dy) * 0.07 + CAM.followBaseY, CAM.followBaseY, 0.6);
     this.camX += dx * kx;
     this.camY += dy * ky;
+    const LAG_X = CAM.maxLagX;
+    const LAG_Y = CAM.maxLagY;
+    dx = cx - this.camX;
+    dy = cy - this.camY;
+    if (Math.abs(dx) > LAG_X) this.camX = cx - Math.sign(dx) * LAG_X;
+    if (Math.abs(dy) > LAG_Y) this.camY = cy - Math.sign(dy) * LAG_Y;
   }
 
   // ----- Ambient World Dressing ---------------------------------------------
@@ -4725,6 +4831,8 @@ export class Game {
       ctx.fillRect(mx, my + 2, 1, 1);
     }
 
+    if (this.debug.hitboxes) this.drawDebugBoxes(ctx);
+
     // Screen-space vignette, damage flash, low-health pulse and transition fade
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     const vig = ctx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.5, VIEW_W / 2, VIEW_H / 2, VIEW_W * 0.66);
@@ -4755,5 +4863,189 @@ export class Game {
       ctx.fillRect(0, 0, VIEW_W, VIEW_H);
       ctx.globalAlpha = 1;
     }
+
+    if (this.debug.overlay) {
+      const p = this.p;
+      const lines = [
+        `FPS ${Math.round(this.fpsEma)}`,
+        `POS ${Math.round(p.x)},${Math.round(p.y)}`,
+        `VEL ${p.vx.toFixed(2)},${p.vy.toFixed(2)}`,
+        `${p.state.toUpperCase()}${p.onGround ? ' GROUND' : ''}${p.onWall ? ' WALL' : ''}`,
+      ];
+      lines.forEach((l, i) => drawPixelText(ctx, l, 4, 40 + i * 7, '#9dffb0', { outline: '#06120a' }));
+    }
+  }
+
+  /** Hitbox overlay (world space). */
+  private drawDebugBoxes(ctx: CanvasRenderingContext2D) {
+    const box = (b: { x: number; y: number; w: number; h: number }, col: string) => {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(Math.round(b.x) + 0.5, Math.round(b.y) + 0.5, b.w - 1, b.h - 1);
+    };
+    ctx.globalAlpha = 0.95;
+    box(this.p, '#5cffa0');
+    for (const e of this.enemies) if (!e.dead) box(e, '#ff4d6a');
+    for (const d of this.drops) box(d, '#ffe066');
+    for (const c of this.chests) box({ x: c.tx * TILE, y: c.ty * TILE, w: TILE, h: TILE }, '#5ceeff');
+    // camera centre + player anchor
+    ctx.fillStyle = '#ff00ff';
+    ctx.fillRect(Math.round(this.camX + VIEW_W / 2), Math.round(this.camY + VIEW_H / 2), 1, 1);
+    ctx.globalAlpha = 1;
+  }
+
+  // ----- Debug / cheat actions (driven by the React debug panel) ------------
+
+  private applyInfiniteResources() {
+    const s = this.stats;
+    this.rpg.torches = Math.max(this.rpg.torches, s.maxTorches);
+    this.rpg.flasks = Math.max(this.rpg.flasks, s.maxFlasks);
+    this.p.dashesLeft = Math.max(this.p.dashesLeft, s.maxDashes);
+  }
+
+  getDebugInfo(): DebugInfo {
+    const p = this.p;
+    return {
+      fps: Math.round(this.fpsEma),
+      x: p.x + p.rx,
+      y: p.y + p.ry,
+      vx: p.vx,
+      vy: p.vy,
+      state: p.state,
+      onGround: p.onGround,
+      onWall: p.onWall,
+      camX: this.camX,
+      camY: this.camY,
+      enemies: this.enemies.filter((e) => !e.dead).length,
+      drops: this.drops.length,
+      particles: this.particles.length,
+      torches: this.torches.length,
+      frame: this.frame,
+      levelW: this.lw,
+      levelH: this.lh,
+    };
+  }
+
+  setDebug(patch: Partial<DebugFlags>) {
+    this.debug = { ...this.debug, ...patch };
+    if (patch.fly === false) {
+      this.p.vx = 0;
+      this.p.vy = 0;
+    }
+  }
+
+  /** Advance the frozen simulation by `n` ticks. */
+  debugStep(n = 1) {
+    if (this.debug.freeze) this.debugStepReq += n;
+  }
+
+  debugTeleport(x: number, y: number) {
+    const p = this.p;
+    p.x = Math.round(clamp(x, 0, this.lw * TILE - p.w));
+    p.y = Math.round(clamp(y, 0, this.lh * TILE - p.h));
+    p.rx = 0;
+    p.ry = 0;
+    p.vx = 0;
+    p.vy = 0;
+    this.snapCam = true;
+    this.burst(p.x + 3, p.y + 5, 10, '#d39bff', 1.6, 0, 1, true);
+  }
+
+  debugTeleportToSpawn() {
+    this.debugTeleport(this.spawnPt.x, this.spawnPt.y);
+  }
+
+  debugAddGold(n: number) {
+    this.rpg.gold = Math.max(0, this.rpg.gold + n);
+    this.pushEvent(`${n >= 0 ? '+' : ''}${n}G`, '#ffe066', 'coin');
+    saveRpgState(this.rpg);
+  }
+
+  debugAddMaterials(n: number) {
+    for (const m of Object.keys(this.rpg.materials) as MaterialId[]) this.rpg.materials[m] += n;
+    this.pushEvent(`+${n} OF EVERY ORE`, '#5ceeff');
+    saveRpgState(this.rpg);
+  }
+
+  debugLevelUp(levels = 1) {
+    for (let i = 0; i < levels; i++) {
+      const need = Math.max(1, this.rpg.xpNext - this.rpg.xp);
+      this.gainXp(Math.ceil(need / Math.max(0.01, this.stats.xpMult)) + 1);
+    }
+  }
+
+  debugAddSkillPoints(n: number) {
+    this.rpg.skillPoints += n;
+    this.rpg.totalSkillPointsEarned += n;
+    this.pushEvent(`+${n} SKILL POINTS`, '#ffe066', 'star');
+    saveRpgState(this.rpg);
+  }
+
+  debugMaxSkills() {
+    for (const n of SKILL_NODES) this.rpg.skills[n.id] = n.maxRank;
+    this.syncStats(false);
+    this.pushEvent('ALL SKILLS MAXED', '#cf6eff', 'star');
+  }
+
+  debugGiveItem(rarity: Rarity, slot?: EquipSlot, count = 1) {
+    let n = 0;
+    const depth = Math.max(1, this.floor.depth, this.rpg.maxDepthReached);
+    for (let i = 0; i < count; i++) {
+      if (this.rpg.bag.length >= MAX_BAG_SIZE) break;
+      this.rpg.bag.push(generateItem(depth, this.stats.luckPct, 0, slot, rarity));
+      n++;
+    }
+    this.newBagCount += n;
+    if (n === 0) this.pushEvent('BAG IS FULL', '#ff4d6a', 'skull');
+    else this.sfx.play('loot');
+    saveRpgState(this.rpg);
+  }
+
+  debugRefill() {
+    this.p.hp = this.stats.maxHp;
+    this.rpg.torches = Math.max(this.rpg.torches, this.stats.maxTorches);
+    this.rpg.flasks = this.stats.maxFlasks;
+    this.p.dashesLeft = this.stats.maxDashes;
+    this.sfx.play('heal');
+  }
+
+  debugSetTorches(n: number) {
+    this.rpg.torches = Math.max(0, n);
+  }
+
+  debugKillAll() {
+    for (const e of this.enemies) {
+      if (e.dead) continue;
+      e.hp = 0;
+      this.killEnemy(e);
+    }
+  }
+
+  debugSpawnEnemy(kind: EnemyKind, elite?: EliteAffix, boss = false) {
+    const p = this.p;
+    const ty = Math.floor((p.y + p.h - 1) / TILE);
+    const depth = Math.max(1, this.floor.depth);
+    for (const off of [30, 22, 38, -30, -22, 0]) {
+      const tx = Math.floor((p.x + p.w / 2 + p.facing * off) / TILE);
+      if (this.solidAt(tx * TILE, (ty - 1) * TILE, TILE, TILE * 2)) continue;
+      this.enemies.push(this.createEnemy(kind, tx, ty, depth, elite, boss));
+      this.totalFloorEnemies++;
+      return;
+    }
+    this.pushEvent('NO ROOM TO SPAWN', '#ff4d6a');
+  }
+
+  debugRevealMap() {
+    this.revealed.fill(1);
+    this.pushEvent('MAP REVEALED', '#5ceeff', 'star');
+  }
+
+  debugDropGold(n = 10) {
+    for (let i = 0; i < n; i++) this.spawnDrop(this.p.x + 3, this.p.y, 'coin', 10);
+  }
+
+  debugUnlockDepth(d: number) {
+    this.rpg.maxDepthReached = Math.max(this.rpg.maxDepthReached, d);
+    saveRpgState(this.rpg);
   }
 }

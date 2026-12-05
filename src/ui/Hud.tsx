@@ -1,7 +1,7 @@
 import { useEffect, useState, type RefObject } from 'react';
 import type { HudState } from '../game/engine';
 import { keyLabel } from '../game/input';
-import { Bar, C, KeyCap, PixelIcon, u, type Screen, type Toast } from './ui';
+import { Bar, C, KeyCap, PixelIcon, fs, u, type Screen, type Toast } from './ui';
 
 // Remembers the last floor announced so the banner only plays when the floor actually changes.
 let lastAnnouncedFloor = '';
@@ -12,7 +12,7 @@ function Chip({ color, icon, label }: { color: string; icon: string; label: stri
       className="flex items-center"
       style={{
         gap: u(0.8),
-        fontSize: u(1.9),
+        fontSize: fs(1.9),
         color,
         background: 'rgba(12, 9, 20, 0.8)',
         border: `${u(0.4)} solid ${color}`,
@@ -40,7 +40,7 @@ function HotSlot({ icon, k, label, disabled = false }: { icon: string; k: string
         <PixelIcon name={icon} scale={1} />
       </div>
       <KeyCap label={k} dim={disabled} />
-      <span style={{ fontSize: u(1.7), color: C.dim }}>{label}</span>
+      <span style={{ fontSize: fs(1.7), color: C.dim }}>{label}</span>
     </div>
   );
 }
@@ -67,7 +67,7 @@ function MenuButton({
       className={`pixel relative flex cursor-pointer items-center hover:brightness-115 ${hot ? 'pulse-pixel' : ''}`}
       style={{
         gap: u(1.2),
-        fontSize: u(2.4),
+        fontSize: fs(2.4),
         padding: `${u(1.6)} ${u(2.2)}`,
         background: hot ? '#3d2c10' : 'rgba(26, 20, 40, 0.92)',
         color: hot ? C.gold : C.text,
@@ -86,7 +86,7 @@ function MenuButton({
             right: u(-2),
             background: hot ? C.gold : C.green,
             color: '#061f0d',
-            fontSize: u(2),
+            fontSize: fs(2),
             padding: `${u(0.4)} ${u(1)}`,
             border: `${u(0.4)} solid #050308`,
           }}
@@ -145,7 +145,7 @@ export function Hud({
               background: '#2a1f16',
               border: `${u(0.7)} solid ${C.amber}`,
               padding: `${u(0.9)} ${u(1.8)}`,
-              fontSize: u(3),
+              fontSize: fs(3),
               color: C.gold,
             }}
           >
@@ -171,7 +171,7 @@ export function Hud({
                 transition: 'width 0.12s linear',
               }}
             />
-            <div className="absolute inset-0 flex items-center justify-center" style={{ fontSize: u(2.7), gap: u(1) }}>
+            <div className="absolute inset-0 flex items-center justify-center" style={{ fontSize: fs(2.7), gap: u(1) }}>
               <PixelIcon name="heart" scale={1} />
               {hud.hp}/{hud.maxHp}
             </div>
@@ -182,12 +182,12 @@ export function Hud({
           <div className="flex-1">
             <Bar pct={xpPct} color={C.gold} height={2.2} />
           </div>
-          <span style={{ fontSize: u(1.8), color: C.dim }}>
+          <span style={{ fontSize: fs(1.8), color: C.dim }}>
             XP {hud.rpg.xp}/{hud.rpg.xpNext}
           </span>
         </div>
 
-        <div className="flex items-center" style={{ gap: u(3.2), marginTop: u(2), fontSize: u(2.8) }}>
+        <div className="flex items-center" style={{ gap: u(3.2), marginTop: u(2), fontSize: fs(2.8) }}>
           <span className="flex items-center" style={{ gap: u(1), color: hud.rpg.torches > 0 ? '#ffb84d' : C.red }}>
             <PixelIcon name="torch" scale={1} />
             {hud.rpg.torches}/{hud.stats.maxTorches}
@@ -249,11 +249,11 @@ export function Hud({
             }}
           />
         </div>
-        <div style={{ fontSize: u(2.5), color: '#ffd27d', marginTop: u(1.5), textAlign: 'right' }}>{hud.floorName.toUpperCase()}</div>
+        <div style={{ fontSize: fs(2.5), color: '#ffd27d', marginTop: u(1.5), textAlign: 'right' }}>{hud.floorName.toUpperCase()}</div>
         {hud.depth > 0 && (
           <div
             className="flex items-center"
-            style={{ gap: u(1), fontSize: u(2.2), color: hud.floorCleared ? C.green : '#b5abc9', marginTop: u(0.8) }}
+            style={{ gap: u(1), fontSize: fs(2.2), color: hud.floorCleared ? C.green : '#b5abc9', marginTop: u(0.8) }}
           >
             <PixelIcon name="skull" scale={1} />
             {hud.floorCleared ? 'ALL CLEAR' : `${hud.enemiesAlive}/${hud.enemiesTotal} LEFT`}
@@ -269,7 +269,7 @@ export function Hud({
                 padding: `${u(1)} ${u(1.5)}`,
               }}
             >
-              <div className="flex items-center justify-between" style={{ fontSize: u(1.9) }}>
+              <div className="flex items-center justify-between" style={{ fontSize: fs(1.9) }}>
                 <span className="flex items-center" style={{ gap: u(1), color: C.text }}>
                   <PixelIcon name={c.icon} scale={1} />
                   {c.title.toUpperCase()}
@@ -289,7 +289,7 @@ export function Hud({
       {/* ---------------- Top-centre: boss bar, toasts, floor banner ---------------- */}
       {hud.bossName && (
         <div style={{ position: 'absolute', left: '50%', top: u(4), transform: 'translateX(-50%)', width: u(104), textAlign: 'center' }}>
-          <div className="flex items-center justify-center" style={{ fontSize: u(2.6), color: '#ffbe3d', marginBottom: u(1), gap: u(1.5) }}>
+          <div className="flex items-center justify-center" style={{ fontSize: fs(2.6), color: '#ffbe3d', marginBottom: u(1), gap: u(1.5) }}>
             <PixelIcon name="crown" scale={1} />
             {hud.bossName.toUpperCase()}
           </div>
@@ -317,7 +317,7 @@ export function Hud({
             className="toast-in flex items-center"
             style={{
               gap: u(1.5),
-              fontSize: u(2.5),
+              fontSize: fs(2.5),
               color: t.color,
               background: 'rgba(12, 9, 20, 0.92)',
               border: `${u(0.6)} solid ${t.color}`,
@@ -336,17 +336,17 @@ export function Hud({
           className="banner-fade"
           style={{ position: 'absolute', left: '50%', top: u(52), transform: 'translateX(-50%)', textAlign: 'center', width: u(240) }}
         >
-          <div style={{ fontSize: u(6.4), color: '#ffd27d', textShadow: `0 ${u(1.2)} 0 #6e3512, 0 0 ${u(6)} rgba(255,162,64,0.6)` }}>
+          <div style={{ fontSize: fs(6.4), color: '#ffd27d', textShadow: `0 ${u(1.2)} 0 #6e3512, 0 0 ${u(6)} rgba(255,162,64,0.6)` }}>
             {banner.title.toUpperCase()}
           </div>
-          <div style={{ fontSize: u(2.6), color: '#e6d8c3', marginTop: u(2.4), lineHeight: 1.6 }}>{banner.sub}</div>
+          <div style={{ fontSize: fs(2.6), color: '#e6d8c3', marginTop: u(2.4), lineHeight: 1.09 }}>{banner.sub}</div>
         </div>
       )}
 
       {/* ---------------- Combo pips ---------------- */}
       {hud.combo >= 2 && !hud.dead && (
         <div style={{ position: 'absolute', right: u(6), top: u(100), textAlign: 'right' }}>
-          <div style={{ fontSize: u(2.4), color: hud.combo === 3 ? C.gold : C.dim }}>{hud.combo === 3 ? 'FINISHER!' : 'COMBO'}</div>
+          <div style={{ fontSize: fs(2.4), color: hud.combo === 3 ? C.gold : C.dim }}>{hud.combo === 3 ? 'FINISHER!' : 'COMBO'}</div>
           <div className="flex justify-end" style={{ gap: u(1), marginTop: u(1) }}>
             {[1, 2, 3].map((n) => (
               <span
@@ -389,11 +389,11 @@ export function Hud({
           }}
         >
           {hud.interactPrompt ? (
-            <div style={{ fontSize: u(3.2), color: C.green }}>{hud.interactPrompt}</div>
+            <div style={{ fontSize: fs(3.2), color: C.green }}>{hud.interactPrompt}</div>
           ) : (
             <>
-              <div style={{ fontSize: u(2.5), color: C.amber, marginBottom: u(1.2) }}>* {hud.signTitle}</div>
-              <div style={{ fontSize: u(2.4), color: C.text, lineHeight: 1.6 }}>{hud.signText}</div>
+              <div style={{ fontSize: fs(2.5), color: C.amber, marginBottom: u(1.2) }}>* {hud.signTitle}</div>
+              <div style={{ fontSize: fs(2.4), color: C.text, lineHeight: 1.09 }}>{hud.signText}</div>
             </>
           )}
         </div>
@@ -428,8 +428,8 @@ export function Hud({
           className="absolute inset-0 flex flex-col items-center justify-center"
           style={{ background: 'rgba(20, 2, 8, 0.55)' }}
         >
-          <div style={{ fontSize: u(9), color: C.red, textShadow: `0 ${u(1.4)} 0 #2a0410` }}>YOU FELL</div>
-          <div style={{ fontSize: u(2.8), color: C.text, marginTop: u(4), lineHeight: 1.9, textAlign: 'center' }}>
+          <div style={{ fontSize: fs(9), color: C.red, textShadow: `0 ${u(1.4)} 0 #2a0410` }}>YOU FELL</div>
+          <div style={{ fontSize: fs(2.8), color: C.text, marginTop: u(4), lineHeight: 1.29, textAlign: 'center' }}>
             The dark takes you back to camp.
             <br />
             Your gear, gold and skills are safe.

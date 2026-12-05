@@ -12,13 +12,13 @@ export const PLAYER_H = 10;
 // Tuned in "pixels per frame" at a fixed 60 Hz step, Celeste style (from base game).
 export const PHYS = {
   maxRun: 2.15,
-  runAccel: 0.62,
-  airAccel: 0.42,
-  groundFriction: 0.38,
-  airFriction: 0.09,
+  runAccel: 0.8,
+  airAccel: 0.62,
+  groundFriction: 0.62,
+  airFriction: 0.24,
   gravity: 0.3,
-  maxFall: 3.45,
-  fastFall: 4.9,
+  maxFall: 4.1,
+  fastFall: 5.3,
   wallSlide: 0.95,
   jumpSpeed: -4.35,
   jumpCutSpeed: -2.0,
@@ -34,11 +34,15 @@ export const PHYS = {
   dashBuffer: 7,
   pogoBounce: -3.9,
   // --- Game-feel helpers ---
+  /** The hero falls this much harder than they rise (enemies keep plain gravity). Rising is untouched, so jump height is unchanged. */
+  fallGravityMult: 1.5,
+  /** Gravity multiplier at the top of a held jump. 1 = no hang time. */
+  apexHang: 0.86,
   /** Extra ground acceleration while reversing direction (snappier turn-arounds). */
-  turnBoost: 1.55,
+  turnBoost: 1.6,
   /** How slowly speed above the run cap bleeds off while still holding that direction. */
-  overSpeedDecelGround: 0.11,
-  overSpeedDecelAir: 0.04,
+  overSpeedDecelGround: 0.16,
+  overSpeedDecelAir: 0.07,
   /** Pixels the hero may be nudged sideways to slip past a ceiling corner when jumping. */
   cornerSlip: 3,
   /** Pixels the hero may be lifted to clear a ledge lip clipped with the toes. */
@@ -48,6 +52,23 @@ export const PHYS = {
   dashJumpX: 3.3,
   dashJumpY: -3.95,
 };
+
+/** Camera feel. Stiffer = the view stays locked to the hero; lower = looser and floatier. */
+export const CAM = {
+  /** Per-frame ease of the velocity/facing lookahead (0..1). */
+  lookRate: 0.2,
+  /** Base + distance-proportional follow rate (per frame). */
+  followBaseX: 0.15,
+  followBaseY: 0.12,
+  /** Farthest the view may ever trail the hero, in native pixels. */
+  maxLagX: 14,
+  maxLagY: 18,
+  /** Half-height of the dead zone while standing/running on the ground. */
+  groundDeadzone: 12,
+};
+
+export const PHYS_DEFAULTS = { ...PHYS };
+export const CAM_DEFAULTS = { ...CAM };
 
 export const TORCH_BASE_LIFE = 60 * 75; // 75 seconds per thrown torch
 export const CRUMBLE_DELAY = 26;

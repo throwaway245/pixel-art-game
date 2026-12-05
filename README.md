@@ -119,3 +119,30 @@ Jump height, air time and run speed are unchanged, so every level plays exactly 
   stretch, and motion streaks on glowing sparks.
 
 Progress saves automatically to `localStorage` (`emberdelve-arpg-v2`).
+
+## Polish pass 3 — font, feel & debug menu
+
+**Font** — the UI now uses **Tiny5**, a true 5px-cap bitmap face on an 8-pixel em grid (the same
+visual language as the 4x5 font drawn inside the canvas). It is bundled with the build
+(`@fontsource/tiny5`), so there is no network request and no fallback flash. Every UI font size goes
+through `fs()` in `src/ui/ui.tsx`, which snaps each design pixel to a whole number of screen pixels
+so glyphs stay razor sharp at any window size. Line heights were retuned for the shorter glyphs.
+
+**Movement (less floaty)** — the jump arc rises exactly as before (same jump height) but the hero
+now falls 1.5x harder, has a much shorter apex hang, faster terminal velocity, crisper ground
+acceleration / braking and far less air drift. Landing shake thresholds were retuned to match.
+Enemies keep the original gravity.
+
+**Camera** — a stiffer follow: a firm base rate (no soft start), faster lookahead easing, a
+smaller ground dead zone, a faster landing-dip decay and a hard cap on how far the view can ever
+trail the hero.
+
+**Debug / cheat menu** — press `` ` `` (backquote) or `F2`, or use *Debug Menu* in the pause menu.
+It never pauses the game.
+
+| Tab | Contents |
+| --- | --- |
+| CHEATS | God mode, infinite torches/flasks/dashes, one-hit kills, freeze enemies, fly/noclip, click-to-teleport, heal/refill, levels, skill points, max all skills, gold, ores |
+| LOOT | Give items of any rarity and slot (x1 / x5 / x10) |
+| WORLD | Travel to any depth, spawn any enemy (elite affixes, boss), kill all, reveal map, game speed, freeze + frame step, hitbox and stats overlays |
+| FEEL | Live sliders for run / air / jump / fall physics and camera follow, with per-value reset |

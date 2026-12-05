@@ -13,7 +13,7 @@ import {
   type LootItem,
   type RpgState,
 } from '../game/rpg';
-import { Btn, C, INSET, MODAL, ModalHeader, PixelIcon, u } from './ui';
+import { Btn, C, INSET, MODAL, ModalHeader, PixelIcon, fs, u } from './ui';
 
 const STAT_LABELS: { key: keyof ItemStats; label: string; suffix?: string }[] = [
   { key: 'atk', label: 'ATK' },
@@ -107,11 +107,11 @@ export function Inventory({
           </>
         }
       >
-        <span className="flex items-center" style={{ gap: u(1), fontSize: u(3), color: '#ffd23f' }}>
+        <span className="flex items-center" style={{ gap: u(1), fontSize: fs(3), color: '#ffd23f' }}>
           <PixelIcon name="coin" scale={1} />
           {rpg.gold}G
         </span>
-        <span style={{ fontSize: u(2.6), color: rpg.bag.length >= MAX_BAG_SIZE ? C.red : C.dim }}>
+        <span style={{ fontSize: fs(2.6), color: rpg.bag.length >= MAX_BAG_SIZE ? C.red : C.dim }}>
           BAG {rpg.bag.length}/{MAX_BAG_SIZE}
         </span>
       </ModalHeader>
@@ -121,9 +121,9 @@ export function Inventory({
         className="flex items-center justify-between"
         style={{ background: '#161222', border: `${u(0.5)} solid ${C.line2}`, padding: `${u(1.2)} ${u(3)}`, marginBottom: u(3) }}
       >
-        <span style={{ fontSize: u(2.4), color: C.dim }}>ORES</span>
+        <span style={{ fontSize: fs(2.4), color: C.dim }}>ORES</span>
         {MATERIALS.map((m) => (
-          <span key={m} className="flex items-center" style={{ gap: u(1), fontSize: u(2.6), color: MATERIAL_INFO[m].shine }}>
+          <span key={m} className="flex items-center" style={{ gap: u(1), fontSize: fs(2.6), color: MATERIAL_INFO[m].shine }}>
             <PixelIcon name={`ore:${m}`} scale={1} />
             {MATERIAL_INFO[m].short} {rpg.materials[m]}
           </span>
@@ -134,7 +134,7 @@ export function Inventory({
         {/* ---------- Left: equipment + hero stats ---------- */}
         <div className="flex flex-col justify-between" style={{ width: u(76), ...INSET }}>
           <div>
-            <div style={{ fontSize: u(2.6), color: C.amber, marginBottom: u(2) }}>EQUIPPED</div>
+            <div style={{ fontSize: fs(2.6), color: C.amber, marginBottom: u(2) }}>EQUIPPED</div>
             <div className="flex flex-col" style={{ gap: u(1.4) }}>
               {EQUIP_SLOTS.map(({ slot, label }) => {
                 const it = rpg.equipped[slot];
@@ -151,7 +151,7 @@ export function Inventory({
                       padding: `${u(1.3)} ${u(1.6)}`,
                       background: ri ? ri.bg : '#0d0a14',
                       border: `${u(0.6)} solid ${active ? '#ffffff' : ri ? ri.border : '#2a2438'}`,
-                      fontSize: u(2.3),
+                      fontSize: fs(2.3),
                     }}
                   >
                     <PixelIcon name={SLOT_ICON[slot]} scale={1} style={{ opacity: it ? 1 : 0.3 }} />
@@ -172,7 +172,7 @@ export function Inventory({
             </div>
           </div>
 
-          <div style={{ borderTop: `${u(0.5)} solid ${C.line2}`, paddingTop: u(2), display: 'grid', gridTemplateColumns: '1fr 1fr', gap: `${u(1.2)} ${u(3)}`, fontSize: u(2.2) }}>
+          <div style={{ borderTop: `${u(0.5)} solid ${C.line2}`, paddingTop: u(2), display: 'grid', gridTemplateColumns: '1fr 1fr', gap: `${u(1.2)} ${u(3)}`, fontSize: fs(2.2) }}>
             {heroStats.map(([label, value, color]) => (
               <div key={label} className="flex justify-between">
                 <span style={{ color: C.dim }}>{label}</span>
@@ -185,8 +185,8 @@ export function Inventory({
         {/* ---------- Middle: bag grid ---------- */}
         <div className="flex flex-col justify-between" style={{ width: u(124), ...INSET }}>
           <div className="flex items-center justify-between" style={{ marginBottom: u(2) }}>
-            <span style={{ fontSize: u(2.6), color: '#c9bfe0' }}>LOOT SATCHEL</span>
-            <span style={{ fontSize: u(2), color: C.faint }}>CLICK: INSPECT • DOUBLE-CLICK: EQUIP</span>
+            <span style={{ fontSize: fs(2.6), color: '#c9bfe0' }}>LOOT SATCHEL</span>
+            <span style={{ fontSize: fs(2), color: C.faint }}>CLICK: INSPECT • DOUBLE-CLICK: EQUIP</span>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: u(1.4) }}>
             {Array.from({ length: 30 }).map((_, i) => {
@@ -212,7 +212,7 @@ export function Inventory({
                 >
                   <PixelIcon name={SLOT_ICON[it.slot]} scale={1} />
                   {it.upgrade > 0 && (
-                    <span style={{ position: 'absolute', right: u(0.8), top: u(0.6), fontSize: u(1.9), color: '#ffe066' }}>+{it.upgrade}</span>
+                    <span style={{ position: 'absolute', right: u(0.8), top: u(0.6), fontSize: fs(1.9), color: '#ffe066' }}>+{it.upgrade}</span>
                   )}
                   {it.locked && <PixelIcon name="lock" scale={1} style={{ position: 'absolute', left: u(0.6), bottom: u(0.6) }} />}
                 </button>
@@ -243,10 +243,10 @@ export function Inventory({
                 <div className="flex items-start" style={{ gap: u(2) }}>
                   <PixelIcon name={SLOT_ICON[sel.slot]} scale={2} />
                   <div>
-                    <div style={{ fontSize: u(2.7), color: RARITY_INFO[sel.rarity].color, lineHeight: 1.4 }}>
+                    <div style={{ fontSize: fs(2.7), color: RARITY_INFO[sel.rarity].color, lineHeight: 0.95 }}>
                       {sel.name} {sel.upgrade > 0 ? `+${sel.upgrade}` : ''}
                     </div>
-                    <div style={{ fontSize: u(1.9), color: C.dim, marginTop: u(0.8) }}>
+                    <div style={{ fontSize: fs(1.9), color: C.dim, marginTop: u(0.8) }}>
                       {RARITY_INFO[sel.rarity].label.toUpperCase()} {sel.slot.toUpperCase()} • LVL {sel.level}
                     </div>
                   </div>
@@ -257,12 +257,12 @@ export function Inventory({
                   {Array.from({ length: MAX_UPGRADE }).map((_, i) => (
                     <span key={i} style={{ width: u(3.4), height: u(1.6), background: i < sel.upgrade ? C.amber : '#2e2740' }} />
                   ))}
-                  <span style={{ fontSize: u(1.8), color: C.faint, marginLeft: u(1) }}>
+                  <span style={{ fontSize: fs(1.8), color: C.faint, marginLeft: u(1) }}>
                     FORGE {sel.upgrade}/{MAX_UPGRADE}
                   </span>
                 </div>
 
-                <div className="flex flex-col" style={{ gap: u(1.1), marginTop: u(2), fontSize: u(2.2) }}>
+                <div className="flex flex-col" style={{ gap: u(1.1), marginTop: u(2), fontSize: fs(2.2) }}>
                   {STAT_LABELS.map(({ key, label, suffix = '' }) => {
                     const val = effectiveStat(sel.stats[key], sel.upgrade);
                     const cmpVal = compareAgainst ? effectiveStat(compareAgainst.stats[key], compareAgainst.upgrade) : 0;
@@ -285,7 +285,7 @@ export function Inventory({
                   })}
                 </div>
                 {compareAgainst && (
-                  <div style={{ fontSize: u(1.8), color: C.faint, marginTop: u(1.5) }}>VS EQUIPPED: {compareAgainst.name}</div>
+                  <div style={{ fontSize: fs(1.8), color: C.faint, marginTop: u(1.5) }}>VS EQUIPPED: {compareAgainst.name}</div>
                 )}
               </div>
 
@@ -332,7 +332,7 @@ export function Inventory({
               </div>
             </>
           ) : (
-            <div style={{ fontSize: u(2.6), color: C.faint, margin: 'auto', textAlign: 'center', lineHeight: 1.8 }}>
+            <div style={{ fontSize: fs(2.6), color: C.faint, margin: 'auto', textAlign: 'center', lineHeight: 1.22 }}>
               Slay monsters, crack crates and open chests to fill your satchel.
             </div>
           )}

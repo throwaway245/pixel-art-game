@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Game, type HudState } from './game/engine';
 import { isGameKey } from './game/input';
+import { DebugPanel } from './ui/DebugPanel';
 import { Hud } from './ui/Hud';
 import { Inventory } from './ui/Inventory';
 import { ContractsModal, LiftModal, MapModal, PauseMenu, SettingsModal, TitleScreen } from './ui/Modals';
 import { SkillTree } from './ui/SkillTree';
 import { TouchControls } from './ui/TouchControls';
-import { Overlay, u, type Screen, type Toast } from './ui/ui';
+import { Overlay, fs, u, type Screen, type Toast } from './ui/ui';
 
 let toastId = 1;
 
@@ -22,6 +23,8 @@ export default function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [settingsFrom, setSettingsFrom] = useState<Screen>('title');
   const [touchMode, setTouchMode] = useState(false);
+  const [debugOpen, setDebugOpen] = useState(false);
+  const debugOpenRef = useRef(false);
 
   // On-screen controls appear the first time the player actually touches the screen.
   useEffect(() => {
@@ -81,6 +84,13 @@ export default function App() {
     [refresh, setScreen]
   );
 
+  const toggleDebug = useCallback((v?: boolean) => {
+    const next = v ?? !debugOpenRef.current;
+    debugOpenRef.current = next;
+    setDebugOpen(next);
+    (document.activeElement as HTMLElement | null)?.blur?.();
+  }, []);
+
   const openSettings = (from: Screen) => {
     setSettingsFrom(from);
     setScreen('settings');
@@ -127,6 +137,13 @@ export default function App() {
       if (focused?.tagName === 'BUTTON') {
         if (s === 'play') focused.blur();
         else if (e.code === 'Enter' || e.code === 'Space') return;
+      }
+
+      // Debug / cheat menu: ` or F2 (never pauses the game).
+      if ((e.code === 'Backquote' || e.code === 'F2') && s !== 'title') {
+        e.preventDefault();
+        if (!e.repeat) toggleDebug();
+        return;
       }
 
       if (e.code === 'Tab') {
@@ -245,7 +262,7 @@ export default function App() {
       back = b;
     }, 110);
     return () => window.clearInterval(id);
-  }, [setScreen]);
+  }, [setScreen, toggleDebug]);
 
   const game = gameRef.current;
 
@@ -335,6 +352,10 @@ export default function App() {
               onSettings={() => openSettings('pause')}
               onCamp={() => beginPlay(0)}
               onTitle={() => setScreen('title')}
+              onDebug={() => {
+                setScreen('play');
+                toggleDebug(true);
+              }}
               onReset={() => {
                 gameRef.current?.resetSaveAndRestart();
                 refresh();
@@ -344,9 +365,23 @@ export default function App() {
           </Overlay>
         )}
 
-        <div className="rotate-hint pixel absolute inset-0 flex-col items-center justify-center text-center" style={{ background: '#06050a', color: '#ffd27d', fontSize: u(5), gap: u(4) }}>
+        {debugOpen && screen !== 'title' && game && (
+          <DebugPanel
+            game={game}
+            depth={hud?.depth ?? 0}
+            onClose={() => toggleDebug(false)}
+            onRefresh={refresh}
+            onDepth={(d) => {
+              game.enterDepth(d);
+              setToasts([]);
+              refresh();
+            }}
+          />
+        )}
+
+        <div className="rotate-hint pixel absolute inset-0 flex-col items-center justify-center text-center" style={{ background: '#06050a', color: '#ffd27d', fontSize: fs(5), gap: u(4) }}>
           ROTATE YOUR DEVICE
-          <span style={{ fontSize: u(3), color: '#e6d8c3' }}>Emberdelve plays in landscape.</span>
+          <span style={{ fontSize: fs(3), color: '#e6d8c3' }}>Emberdelve plays in landscape.</span>
         </div>
       </div>
     </div>

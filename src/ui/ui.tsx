@@ -4,6 +4,13 @@ import { drawIcon } from '../game/icons';
 /** One "native pixel" of the 320x180 game view, as a CSS length. */
 export const u = (n: number) => `calc(var(--u) * ${n})`;
 
+/**
+ * Font size for UI text, given in the legacy "native pixel" units.
+ * The UI font (Tiny5) is drawn on an 8-pixel em grid, so each of its design pixels
+ * is snapped to a whole number of screen pixels. Glyphs stay razor sharp at any window size.
+ */
+export const fs = (n: number) => `calc(max(1px, round(nearest, calc(var(--u) * ${(n * 0.2).toFixed(3)} + 0.12px), 1px)) * 8)`;
+
 export type Screen = 'title' | 'play' | 'pause' | 'bag' | 'skills' | 'lift' | 'map' | 'contracts' | 'settings';
 
 export interface Toast {
@@ -125,7 +132,7 @@ export function Btn({
       title={title}
       className={`pixel cursor-pointer select-none transition-[filter,transform] hover:brightness-110 active:translate-y-[1px] disabled:cursor-not-allowed disabled:opacity-40 ${className}`}
       style={{
-        fontSize: u(size),
+        fontSize: fs(size),
         padding: `${u(size * 0.5)} ${u(size * 0.9)}`,
         background: t.bg,
         color: t.fg,
@@ -146,7 +153,7 @@ export function KeyCap({ label, dim = false }: { label: string; dim?: boolean })
     <span
       className="pixel inline-block"
       style={{
-        fontSize: u(2.2),
+        fontSize: fs(2.2),
         padding: `${u(0.5)} ${u(1)}`,
         background: dim ? '#191425' : '#2a2238',
         color: dim ? C.faint : C.text,
@@ -178,7 +185,7 @@ export function ModalHeader({
       style={{ borderBottom: `${u(0.6)} solid ${C.line}`, paddingBottom: u(2.5), marginBottom: u(3), gap: u(3) }}
     >
       <div className="flex items-center" style={{ gap: u(4) }}>
-        <span style={{ fontSize: u(4.4), color }}>{title}</span>
+        <span style={{ fontSize: fs(4.4), color }}>{title}</span>
         {children}
       </div>
       <div className="flex items-center" style={{ gap: u(2) }}>{right}</div>

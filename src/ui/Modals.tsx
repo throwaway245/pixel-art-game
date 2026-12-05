@@ -4,7 +4,7 @@ import { ACTIONS, codeLabel, getBindings, resetBindings, setBinding, type Action
 import { getBiomeForDepth } from '../game/levels';
 import type { RpgState } from '../game/rpg';
 import type { Settings } from '../game/settings';
-import { Bar, Btn, C, INSET, KeyCap, MODAL, ModalHeader, PixelIcon, u } from './ui';
+import { Bar, Btn, C, INSET, KeyCap, MODAL, ModalHeader, PixelIcon, fs, u } from './ui';
 
 // ---------------------------------------------------------------------------
 // Mine Lift — fast travel between unlocked depths
@@ -35,7 +35,7 @@ export function LiftModal({
           </Btn>
         }
       >
-        <span style={{ fontSize: u(2.3), color: C.dim }}>DEEPEST REACHED: DEPTH {rpg.maxDepthReached}</span>
+        <span style={{ fontSize: fs(2.3), color: C.dim }}>DEEPEST REACHED: DEPTH {rpg.maxDepthReached}</span>
       </ModalHeader>
       <div className="pixel-scroll grid flex-1 grid-cols-2 overflow-y-auto" style={{ gap: u(2.5), paddingRight: u(1) }}>
         {depths.map((d) => {
@@ -56,13 +56,13 @@ export function LiftModal({
               }}
             >
               <div className="flex items-center justify-between" style={{ gap: u(1) }}>
-                <span className="flex items-center" style={{ gap: u(1.5), fontSize: u(2.8), color: biome.accent }}>
+                <span className="flex items-center" style={{ gap: u(1.5), fontSize: fs(2.8), color: biome.accent }}>
                   <PixelIcon name={d === 0 ? 'flame' : unlocked ? 'stairs' : 'lock'} scale={1} />
                   {d === 0 ? 'OUTPOST CAMP' : `DEPTH ${d}`}
                 </span>
-                {isCurrent && <span style={{ fontSize: u(2), color: C.gold }}>HERE</span>}
+                {isCurrent && <span style={{ fontSize: fs(2), color: C.gold }}>HERE</span>}
               </div>
-              <div style={{ fontSize: u(2.1), color: '#c9bfe0', marginTop: u(1.5), lineHeight: 1.6 }}>
+              <div style={{ fontSize: fs(2.1), color: '#c9bfe0', marginTop: u(1.5), lineHeight: 1.09 }}>
                 {d === 0
                   ? 'Rest at the fire, forge gear, take contracts.'
                   : unlocked
@@ -115,29 +115,29 @@ export function ContractsModal({
           </>
         }
       >
-        <span style={{ fontSize: u(2.3), color: C.dim }}>COMPLETED: {rpg.contractsCompleted}</span>
+        <span style={{ fontSize: fs(2.3), color: C.dim }}>COMPLETED: {rpg.contractsCompleted}</span>
       </ModalHeader>
       <div className="flex flex-1 flex-col" style={{ gap: u(2.5) }}>
         {rpg.contracts.map((c) => (
           <div key={c.id} className="flex items-center" style={{ ...INSET, gap: u(3), padding: `${u(2.5)} ${u(3)}` }}>
             <PixelIcon name={c.icon} scale={2} />
             <div className="flex-1">
-              <div className="flex justify-between" style={{ fontSize: u(2.7), color: C.text }}>
+              <div className="flex justify-between" style={{ fontSize: fs(2.7), color: C.text }}>
                 <span>{c.title.toUpperCase()}</span>
                 <span style={{ color: C.gold }}>
                   {c.progress}/{c.target}
                 </span>
               </div>
-              <div style={{ fontSize: u(2.1), color: C.dim, margin: `${u(1.2)} 0` }}>{c.desc}</div>
+              <div style={{ fontSize: fs(2.1), color: C.dim, margin: `${u(1.2)} 0` }}>{c.desc}</div>
               <Bar pct={(c.progress / c.target) * 100} color={C.gold} height={2} />
             </div>
-            <div style={{ fontSize: u(2.1), textAlign: 'right', lineHeight: 1.9 }}>
+            <div style={{ fontSize: fs(2.1), textAlign: 'right', lineHeight: 1.29 }}>
               <div style={{ color: '#ffd23f' }}>+{c.rewardGold}G</div>
               <div style={{ color: C.cyan }}>+{c.rewardXp} XP</div>
             </div>
           </div>
         ))}
-        <div style={{ fontSize: u(2.1), color: C.faint, lineHeight: 1.8, marginTop: 'auto' }}>
+        <div style={{ fontSize: fs(2.1), color: C.faint, lineHeight: 1.22, marginTop: 'auto' }}>
           Contracts pay out the moment they are fulfilled. Every 3rd contract also pays +1 SKILL POINT. New contracts scale with your deepest depth.
         </div>
       </div>
@@ -183,7 +183,7 @@ export function MapModal({ game, onClose }: { game: Game; onClose: () => void })
       <div className="flex flex-1 items-center justify-center overflow-hidden" style={INSET}>
         <canvas ref={ref} style={{ width: u(270), height: 'auto', imageRendering: 'pixelated', display: 'block' }} />
       </div>
-      <div className="flex items-center justify-center" style={{ gap: u(4), marginTop: u(2), fontSize: u(2), color: C.dim }}>
+      <div className="flex items-center justify-center" style={{ gap: u(4), marginTop: u(2), fontSize: fs(2), color: C.dim }}>
         {legend.map(([color, label]) => (
           <span key={label} className="flex items-center" style={{ gap: u(1) }}>
             <span style={{ width: u(2.4), height: u(2.4), background: color, display: 'inline-block' }} />
@@ -244,10 +244,10 @@ export function SettingsModal({ game, onClose }: { game: Game; onClose: () => vo
       <div className="flex flex-1 overflow-hidden" style={{ gap: u(4) }}>
         <div className="flex flex-col justify-between" style={{ width: u(104), ...INSET }}>
           <div>
-            <div style={{ fontSize: u(2.6), color: C.amber, marginBottom: u(2) }}>OPTIONS</div>
+            <div style={{ fontSize: fs(2.6), color: C.amber, marginBottom: u(2) }}>OPTIONS</div>
             <div className="flex flex-col" style={{ gap: u(1.8) }}>
               {options.map(([key, label]) => (
-                <div key={key} className="flex items-center justify-between" style={{ fontSize: u(2.4) }}>
+                <div key={key} className="flex items-center justify-between" style={{ fontSize: fs(2.4) }}>
                   <span>{label}</span>
                   <Btn tone={settings[key] ? 'green' : 'ghost'} size={2.2} onClick={() => toggle(key)} style={{ minWidth: u(18) }}>
                     {settings[key] ? 'ON' : 'OFF'}
@@ -256,8 +256,8 @@ export function SettingsModal({ game, onClose }: { game: Game; onClose: () => vo
               ))}
             </div>
           </div>
-          <div style={{ borderTop: `${u(0.5)} solid ${C.line2}`, paddingTop: u(2), fontSize: u(1.9), color: C.dim, lineHeight: 2 }}>
-            <div style={{ color: C.amber, fontSize: u(2.2), marginBottom: u(0.8) }}>ALSO SUPPORTED</div>
+          <div style={{ borderTop: `${u(0.5)} solid ${C.line2}`, paddingTop: u(2), fontSize: fs(1.9), color: C.dim, lineHeight: 1.36 }}>
+            <div style={{ color: C.amber, fontSize: fs(2.2), marginBottom: u(0.8) }}>ALSO SUPPORTED</div>
             MOUSE — LMB slash/mine, RMB torch, aims at cursor
             <br />
             GAMEPAD — A jump, B dash, X slash, Y torch, RB flask, LB interact
@@ -268,7 +268,7 @@ export function SettingsModal({ game, onClose }: { game: Game; onClose: () => vo
 
         <div className="flex flex-1 flex-col" style={INSET}>
           <div className="flex items-center justify-between" style={{ marginBottom: u(2) }}>
-            <span style={{ fontSize: u(2.6), color: C.amber }}>KEYBOARD BINDINGS</span>
+            <span style={{ fontSize: fs(2.6), color: C.amber }}>KEYBOARD BINDINGS</span>
             <Btn
               tone="ghost"
               size={2.1}
@@ -282,7 +282,7 @@ export function SettingsModal({ game, onClose }: { game: Game; onClose: () => vo
           </div>
           <div className="flex flex-col" style={{ gap: u(1.4) }}>
             {ACTIONS.map((a) => (
-              <div key={a.id} className="flex items-center justify-between" style={{ fontSize: u(2.2) }}>
+              <div key={a.id} className="flex items-center justify-between" style={{ fontSize: fs(2.2) }}>
                 <span>{a.label.toUpperCase()}</span>
                 <span className="flex" style={{ gap: u(1.2) }}>
                   {[0, 1].map((slot) => {
@@ -295,7 +295,7 @@ export function SettingsModal({ game, onClose }: { game: Game; onClose: () => vo
                         onClick={() => setCapture({ action: a.id, slot })}
                         className={`pixel cursor-pointer ${active ? 'pulse-pixel' : ''}`}
                         style={{
-                          fontSize: u(2),
+                          fontSize: fs(2),
                           minWidth: u(24),
                           padding: `${u(0.9)} ${u(1.5)}`,
                           background: active ? C.gold : '#2a2238',
@@ -312,7 +312,7 @@ export function SettingsModal({ game, onClose }: { game: Game; onClose: () => vo
               </div>
             ))}
           </div>
-          <div style={{ fontSize: u(1.9), color: C.faint, marginTop: 'auto' }}>Click a slot, then press the new key. ESC cancels.</div>
+          <div style={{ fontSize: fs(1.9), color: C.faint, marginTop: 'auto' }}>Click a slot, then press the new key. ESC cancels.</div>
         </div>
       </div>
     </div>
@@ -335,6 +335,7 @@ export function PauseMenu({
   onCamp,
   onTitle,
   onReset,
+  onDebug,
 }: {
   hud: HudState;
   onResume: () => void;
@@ -342,6 +343,7 @@ export function PauseMenu({
   onCamp: () => void;
   onTitle: () => void;
   onReset: () => void;
+  onDebug?: () => void;
 }) {
   const [confirmReset, setConfirmReset] = useState(false);
   const r = hud.rpg;
@@ -372,6 +374,11 @@ export function PauseMenu({
               RETURN TO CAMP
             </Btn>
           )}
+          {onDebug && (
+            <Btn tone="purple" size={2.4} onClick={onDebug} title="Cheats & live tuning ( ` or F2 )">
+              DEBUG MENU [`]
+            </Btn>
+          )}
           <Btn tone="ghost" size={2.8} onClick={onTitle}>
             QUIT TO TITLE
           </Btn>
@@ -392,7 +399,7 @@ export function PauseMenu({
             </Btn>
           )}
         </div>
-        <div style={{ flex: 1, ...INSET, fontSize: u(2.2), lineHeight: 2.05 }}>
+        <div style={{ flex: 1, ...INSET, fontSize: fs(2.2), lineHeight: 1.39 }}>
           {stats.map(([k, v]) => (
             <div key={k} className="flex justify-between">
               <span style={{ color: C.dim }}>{k}</span>
@@ -459,7 +466,7 @@ export function TitleScreen({
       <div
         className="title-glow"
         style={{
-          fontSize: u(21),
+          fontSize: fs(21),
           color: '#ffd27d',
           textShadow: `0 ${u(1.6)} 0 #6e3512, 0 0 ${u(9)} rgba(255, 162, 64, 0.8)`,
           letterSpacing: u(0.6),
@@ -467,7 +474,7 @@ export function TitleScreen({
       >
         EMBERDELVE
       </div>
-      <div style={{ fontSize: u(3), color: '#e6d8c3', marginTop: u(3), marginBottom: u(8), textAlign: 'center', lineHeight: 1.8 }}>
+      <div style={{ fontSize: fs(3), color: '#e6d8c3', marginTop: u(3), marginBottom: u(8), textAlign: 'center', lineHeight: 1.22 }}>
         THROW TORCHES • MINE THE DEEP • SLAY THE HORDE • GROW YOUR SKILL TREE
       </div>
 
@@ -482,7 +489,7 @@ export function TitleScreen({
         )}
       </div>
 
-      <div className="blink-step" style={{ fontSize: u(2.4), color: '#b9a98f', marginTop: u(3.5) }}>
+      <div className="blink-step" style={{ fontSize: fs(2.4), color: '#b9a98f', marginTop: u(3.5) }}>
         PRESS ENTER
       </div>
 
@@ -518,7 +525,7 @@ export function TitleScreen({
           display: 'grid',
           gridTemplateColumns: 'repeat(3, auto)',
           gap: `${u(1.6)} ${u(5)}`,
-          fontSize: u(2.3),
+          fontSize: fs(2.3),
           color: '#d8cfe8',
         }}
       >
@@ -531,7 +538,7 @@ export function TitleScreen({
       </div>
 
       {hasSave && r && (
-        <div style={{ fontSize: u(2.5), color: C.amber, marginTop: u(5) }}>
+        <div style={{ fontSize: fs(2.5), color: C.amber, marginTop: u(5) }}>
           SAVED HERO: LVL {r.level} • DEPTH {r.maxDepthReached} • {r.totalKills} SLAIN • {r.gold}G
         </div>
       )}
