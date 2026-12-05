@@ -23,7 +23,7 @@ npm run dev      # or: npm run build && npm run preview
 | Jump, wall-jump | `Space` / `Z` | — | A |
 | Slash & mine (3-hit combo, pogo) | `J` / `C` (hold to repeat) | LMB (aims at cursor) | X / RT |
 | Throw torch | `F` / `V` | RMB | Y / LT |
-| Dash (8-way) | `Shift` / `K` / `X` | — | B |
+| Dash (8-way; jump during a grounded dash to leap) | `Shift` / `K` / `X` | — | B |
 | Drink flask | `Q` / `1` | — | RB |
 | Interact | `E` / `Enter` | — | LB |
 | Bag & forge / Skill tree / Map / Contracts | `Tab` / `T` / `M` / `O` | HUD buttons | — |
@@ -73,5 +73,49 @@ anvil and obelisk are redrawn as animated sprites.
 
 **Game feel** — slimes wobble and stretch in the air, spinning coins, item glints, bobbing elite
 crowns, and a title screen with rising embers, flickering title glow and a blinking prompt.
+
+## Movement & graphics pass
+
+**Bug fix: endless landing dust** — gravity kept building up while the player stood on the
+ground, so every other frame the floor "caught" them again and the engine replayed the full
+landing feedback: a dust burst *and* the landing squash, forever. Touch-down is now detected
+only on a real air → ground transition and a resting body has zero vertical velocity. The same
+block also zeroed the velocity a bounce shroom had just applied, so shrooms now actually launch
+you. Rising through a one-way plank no longer counts as "grounded" (it used to refill dashes
+and coyote time mid-air), and you can no longer end up standing one pixel inside a plank.
+
+**Movement**
+
+- *Corner correction* — a jump (or upward dash) that clips a ceiling corner by up to 3px slips
+  around it instead of being cancelled.
+- *Ledge forgiveness* — clipping a lip with your toes while steering into it (3px, 4px when
+  dashing) pops you onto the ledge.
+- *Momentum* — speed above the run cap (dash exit, haste ending) bleeds off gradually while
+  you keep holding that direction instead of snapping back to run speed.
+- *Dash-jump* — press jump during a grounded dash to convert it into a long, low leap.
+- *Snappier turn-arounds* with a single skid puff, instead of a burst every frame.
+- *Jitter-free camera* — the camera follows the hero's sub-pixel position and is quantised in
+  the same phase, so the sprite no longer wobbles a pixel back and forth against the scrolling
+  world while running.
+- *Frame pacing* — frame times near 60 / 120 Hz are snapped to the fixed step, which removes
+  occasional skipped or doubled simulation steps.
+
+Jump height, air time and run speed are unchanged, so every level plays exactly as before.
+
+**Graphics**
+
+- *Pixel-perfect scaling* — the game renders to a native 320×180 buffer and is presented at an
+  integer multiple, so every game pixel has the same on-screen size at any window size (the
+  canvas used to be stretched by a fractional factor, giving uneven, shimmering columns).
+- *Readable hero* — the overbright glow pass no longer bleaches sprites standing in light to
+  white, and the tunic / trousers were lifted off the outline colour.
+- *Scarf* — a small rope-simulated scarf trails from the hero's neck: it hangs at rest, streams
+  and ripples at speed, and whips around on turns, jumps and wall slides.
+- *Dust* — ground-hugging puffs tinted by the biome's rock that skid sideways, shrink and fade
+  in crisp steps (footfalls, take-off, landing scaled by impact, skids, wall jumps, dashes).
+- *Reactive foliage* — grass, flowers and hanging vines bend when the hero brushes through and
+  spring back afterwards.
+- Run cycle bounce, idle breathing that keeps the feet planted, longer landing squash / jump
+  stretch, and motion streaks on glowing sparks.
 
 Progress saves automatically to `localStorage` (`emberdelve-arpg-v2`).

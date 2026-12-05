@@ -271,7 +271,8 @@ export default function App() {
           onPointerDown={(e) => gameRef.current?.onPointerDown(e.button, e.clientX, e.clientY)}
           onPointerUp={(e) => gameRef.current?.onPointerUp(e.button)}
           className="block h-full w-full cursor-crosshair"
-          style={{ imageRendering: 'pixelated', touchAction: 'none' }}
+          // image-rendering is managed by the engine's pixel-perfect presenter
+          style={{ touchAction: 'none' }}
         />
 
         {screen === 'title' && (

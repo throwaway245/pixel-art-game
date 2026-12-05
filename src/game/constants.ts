@@ -33,6 +33,20 @@ export const PHYS = {
   dashTime: 9,
   dashBuffer: 7,
   pogoBounce: -3.9,
+  // --- Game-feel helpers ---
+  /** Extra ground acceleration while reversing direction (snappier turn-arounds). */
+  turnBoost: 1.55,
+  /** How slowly speed above the run cap bleeds off while still holding that direction. */
+  overSpeedDecelGround: 0.11,
+  overSpeedDecelAir: 0.04,
+  /** Pixels the hero may be nudged sideways to slip past a ceiling corner when jumping. */
+  cornerSlip: 3,
+  /** Pixels the hero may be lifted to clear a ledge lip clipped with the toes. */
+  ledgePop: 3,
+  dashLedgePop: 4,
+  /** Jumping out of a grounded dash keeps this much horizontal speed. */
+  dashJumpX: 3.3,
+  dashJumpY: -3.95,
 };
 
 export const TORCH_BASE_LIFE = 60 * 75; // 75 seconds per thrown torch

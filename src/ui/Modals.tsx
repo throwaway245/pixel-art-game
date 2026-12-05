@@ -432,7 +432,7 @@ export function TitleScreen({
     [`${key('jump')} / ${key('left')} ${key('right')}`, 'Jump, run, wall-climb'],
     [`${key('attack')} / LMB`, 'Slash & mine ore'],
     [`${key('torch')} / RMB`, 'Throw a torch'],
-    [`${key('dash')}`, '8-way dash'],
+    [`${key('dash')}`, '8-way dash, jump to leap'],
     [`${key('heal')}`, 'Drink flask'],
     [`${key('interact')}`, 'Use stairs, chests, stations'],
     ['T', 'Skill tree'],

@@ -82,14 +82,15 @@ export function playerPalette(cloak: string, helmColor = '#8d99ae', lampGlow = '
     H: helmColor,
     h: shade(helmColor, 0.35),
     c: shade(cloak, -0.3),
-    b: '#2b2640',
+    b: '#37325a',
     L: lampGlow,
     S: '#ffd9bf',
     E: '#161524',
     C: cloak,
-    B: '#3a3454',
-    G: '#8f6239',
-    D: '#1d192b',
+    // tunic + trousers sit a few steps above the outline colour so the body reads in the dark
+    B: '#4f4879',
+    G: '#a06f3f',
+    D: '#40365c',
     W: weapon,
   };
 }

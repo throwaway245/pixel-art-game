@@ -119,6 +119,8 @@ interface Decor {
   y: number;
   kind: 'grass' | 'flower' | 'stalactite' | 'pebble' | 'vine' | 'crystal' | 'vent';
   seed: number;
+  /** -1..1: how far foliage is currently pushed aside by the hero brushing past. */
+  bend?: number;
 }
 
 interface Mote {
@@ -175,6 +177,8 @@ interface Player extends Body {
   squash: number;
   /** Frames left of the turn-around "skid" animation. */
   skid: number;
+  /** Trailing scarf: a tiny rope of points that follows the neck. */
+  scarf: { x: number; y: number }[];
   runT: number;
   invuln: number;
   atkCd: number;
@@ -279,6 +283,10 @@ interface Particle {
   size: number;
   grav: number;
   emissive?: boolean;
+  /** Horizontal drag per frame (default 0.96). */
+  drag?: number;
+  /** Dust puff: shrinks and fades in crisp steps instead of a smooth alpha ramp. */
+  shrink?: boolean;
 }
 
 interface ShockRing {
@@ -595,9 +603,16 @@ export class Game {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('2D canvas context unavailable');
+    // The game renders into a native 320x180 buffer; present() blits it to the visible
+    // canvas at an integer scale so every game pixel has the same on-screen size.
+    this.buffer = document.createElement('canvas');
+    this.buffer.width = VIEW_W;
+    this.buffer.height = VIEW_H;
+    const ctx = this.buffer.getContext('2d');
+    const outCtx = canvas.getContext('2d');
+    if (!ctx || !outCtx) throw new Error('2D canvas context unavailable');
     this.ctx = ctx;
+    this.outCtx = outCtx;
     ctx.imageSmoothingEnabled = false;
 
     loadBindings();
@@ -1129,6 +1144,7 @@ export class Game {
       moving: false,
       squash: 0,
       skid: 0,
+      scarf: [],
       runT: 0,
       invuln: 20,
       atkCd: 0,
@@ -1470,8 +1486,13 @@ export class Game {
 
   private loop = (now: number) => {
     if (!this.running) return;
-    const dt = Math.min(0.1, Math.max(0, (now - this.lastTime) / 1000));
+    let dt = Math.min(0.1, Math.max(0, (now - this.lastTime) / 1000));
     this.lastTime = now;
+    // Frame times on a 60 / 120 Hz display wobble around the fixed step. Snapping them stops
+    // the accumulator from occasionally running 0 or 2 simulation steps in a frame, which
+    // shows up as a tiny hitch in otherwise smooth movement.
+    if (Math.abs(dt - STEP) < 0.0025) dt = STEP;
+    else if (Math.abs(dt - STEP / 2) < 0.0012) dt = STEP / 2;
     if (!this.paused) {
       this.acc += dt;
       while (this.acc >= STEP) {
@@ -1530,6 +1551,7 @@ export class Game {
       this.checkFloorCleared();
     }
 
+    this.updateScarf();
     this.mouseWorldX = this.camX + this.mouseScreenX;
     this.mouseWorldY = this.camY + this.mouseScreenY;
     this.updateCamera();
@@ -1681,7 +1703,27 @@ export class Game {
       return;
     }
 
-    const onGround = this.solidAt(p.x, p.y + p.h, p.w, 1, p.dropThru === 0, p.y + p.h);
+    // ---- Ground contact ---------------------------------------------------------
+    // A rising body is never "grounded", so hopping up through a one-way platform can't
+    // refill dashes / coyote time in mid-air.
+    const wasGround = p.onGround;
+    let onGround = p.vy >= 0 && this.solidAt(p.x, p.y + p.h, p.w, 1, p.dropThru === 0, p.y + p.h);
+    if (onGround) {
+      if (this.touchGroundTiles()) {
+        onGround = false; // launched by a bounce shroom
+      } else {
+        // The forgiving one-way catch can leave the feet 1px inside a plank (e.g. when a jump
+        // peaks right at its surface). Solid ground is always tile-aligned, so snap up onto it.
+        if ((p.y + p.h) % TILE === 1 && !this.solidAt(p.x, p.y - 1, p.w, p.h, false)) p.y -= 1;
+        // Touch-down feedback fires on the air -> ground transition only.
+        if (!wasGround) this.onLand(p.vy);
+        // Resting: gravity must not build up while standing. (It used to, which made the
+        // floor "catch" the player every other frame and replay the landing dust + squash
+        // for as long as they stood still.)
+        p.vy = 0;
+        p.ry = 0;
+      }
+    }
     p.onGround = onGround;
     if (onGround) {
       p.coyote = PHYS.coyote;
@@ -1701,9 +1743,20 @@ export class Game {
       p.wallTimer--;
     }
     const sliding = touch !== 0 && p.vy > 0 && ax * touch > 0.4;
-    if (sliding && this.frame % 3 === 0) {
-      // dust trickling down the wall while sliding
-      this.burst(p.x + (touch > 0 ? p.w : 0), p.y + p.h - 2, 1, '#b9aed6', 0.5, 0.02, 1);
+    if (sliding && this.frame % 4 === 0) {
+      // grit trickling down the wall while sliding
+      const [dc] = this.dustColors();
+      this.particles.push({
+        x: p.x + (touch > 0 ? p.w : -1),
+        y: p.y + 2 + Math.random() * 3,
+        vx: -touch * (0.1 + Math.random() * 0.25),
+        vy: -0.1 - Math.random() * 0.3,
+        life: 16,
+        max: 16,
+        color: dc,
+        size: 1,
+        grav: 0.02,
+      });
     }
 
     // Start 8-way Dash (analog direction aware)
@@ -1728,34 +1781,46 @@ export class Game {
       this.shakeMag = 1;
       this.camDip = p.dirY * 0.8;
       this.sfx.play('dash');
-      this.burst(pcx, pcy, 9, '#ffdca8', 1.5, 0, 1, true);
+      this.burst(pcx, pcy, 7, '#ffdca8', 1.5, 0, 1, true);
+      // kick up dust behind a grounded dash
+      if (onGround && Math.abs(p.dirX) > 0.1) this.dust(pcx, p.y + p.h, 5, -Math.sign(p.dirX), 1.5);
       return;
     }
 
     // Horizontal run with Move Speed scaling
     const hasteBoost = (p.midasHasteTimer > 0 ? 1.18 : 1) * (p.rushTimer > 0 ? 1 + this.stats.rushSpeedPct : 1);
     const maxRun = PHYS.maxRun * this.stats.moveSpdMult * hasteBoost;
-    // Turn-around "skid": braking dust + a little squash when flipping direction at speed
-    if (onGround && ax !== 0 && p.vx !== 0 && Math.sign(ax) !== Math.sign(p.vx) && Math.abs(p.vx) > 1.35) {
-      p.skid = 6;
-      if (p.squash < 1) p.squash = 1;
-      this.burst(pcx, p.y + p.h, 5, '#cfc6e8', 1.0, 0.03, 1);
+    const turning = ax !== 0 && p.vx !== 0 && Math.sign(ax) !== Math.sign(p.vx);
+    // Turn-around "skid": one puff of braking dust + a little squash when flipping direction at speed
+    if (onGround && turning && Math.abs(p.vx) > 1.35 && p.skid === 0) {
+      p.skid = 7;
+      if (p.squash < 2) p.squash = 2;
+      this.dust(pcx + Math.sign(p.vx) * 2, p.y + p.h, 4, Math.sign(p.vx), 1.15);
     }
     if (p.skid > 0) p.skid--;
     if (p.lockTimer > 0) {
       p.lockTimer--;
     } else if (ax !== 0) {
-      p.vx = approach(p.vx, ax * maxRun, onGround ? PHYS.runAccel : PHYS.airAccel);
+      if (Math.abs(p.vx) > maxRun && Math.sign(p.vx) === Math.sign(ax)) {
+        // Carrying extra speed (dash exit, dash-jump, haste running out): keep the momentum
+        // and bleed it off gently instead of snapping straight back to run speed.
+        p.vx = approach(p.vx, ax * maxRun, onGround ? PHYS.overSpeedDecelGround : PHYS.overSpeedDecelAir);
+      } else {
+        const accel = onGround ? PHYS.runAccel * (turning ? PHYS.turnBoost : 1) : PHYS.airAccel;
+        p.vx = approach(p.vx, ax * maxRun, accel);
+      }
     } else {
       p.vx = approach(p.vx, 0, onGround ? PHYS.groundFriction : PHYS.airFriction);
     }
 
     // Gravity & Wall slide — with a light "apex hang" while holding jump near the top
-    let maxFall = ay > 0 ? PHYS.fastFall : PHYS.maxFall;
-    if (sliding) maxFall = PHYS.wallSlide;
     const holdingJump = held.has('jump');
-    const g = p.vy > -1.3 && p.vy < 1.1 && holdingJump ? PHYS.gravity * 0.68 : PHYS.gravity;
-    p.vy = approach(p.vy, maxFall, g);
+    if (!onGround) {
+      let maxFall = ay > 0 ? PHYS.fastFall : PHYS.maxFall;
+      if (sliding) maxFall = PHYS.wallSlide;
+      const g = p.vy > -1.3 && p.vy < 1.1 && holdingJump ? PHYS.gravity * 0.68 : PHYS.gravity;
+      p.vy = approach(p.vy, maxFall, g);
+    }
 
     // Drop through wooden platform '=' with S + Jump!
     if (p.jumpBuf > 0 && onGround && ay > 0) {
@@ -1770,6 +1835,7 @@ export class Game {
         p.vy = 1.2;
         p.jumpBuf = 0;
         p.coyote = 0;
+        p.onGround = false;
       }
     }
 
@@ -1780,11 +1846,12 @@ export class Game {
         p.coyote = 0;
         p.jumpBuf = 0;
         p.jumpCut = true;
-        p.squash = -3; // stretch on takeoff
+        p.squash = -5; // stretch on takeoff
         p.skid = 0;
+        p.onGround = false;
         this.camDip = -1.5; // camera breathes up
         this.sfx.play('jump');
-        this.burst(pcx, p.y + p.h, 6, '#d6cfeb', 0.9, 0.02, 1);
+        this.dust(pcx, p.y + p.h, 4, 0, 0.8);
       } else if (touch !== 0 || p.wallTimer > 0) {
         const wd = touch !== 0 ? touch : p.wallDir;
         p.vx = -wd * PHYS.wallJumpX;
@@ -1794,9 +1861,26 @@ export class Game {
         p.jumpBuf = 0;
         p.wallTimer = 0;
         p.jumpCut = true;
-        p.squash = -3;
+        p.squash = -5;
         this.sfx.play('wallJump');
-        this.burst(p.x + (wd > 0 ? p.w : 0), pcy, 7, '#d6cfeb', 1.2, 0.02, 1);
+        // dust kicked off the wall, sprayed away from it
+        const [dc, dl] = this.dustColors();
+        for (let i = 0; i < 6; i++) {
+          const life = 14 + Math.random() * 10;
+          this.particles.push({
+            x: p.x + (wd > 0 ? p.w : -1),
+            y: p.y + 2 + Math.random() * 6,
+            vx: -wd * (0.2 + Math.random() * 0.7),
+            vy: (Math.random() - 0.4) * 0.9,
+            life,
+            max: life,
+            color: i % 3 === 0 ? dl : dc,
+            size: i < 2 ? 2 : 1,
+            grav: 0.015,
+            drag: 0.88,
+            shrink: true,
+          });
+        }
       }
     }
     if (p.jumpCut && !held.has('jump') && p.vy < PHYS.jumpCutSpeed) {
@@ -1805,17 +1889,34 @@ export class Game {
     if (p.vy >= 0) p.jumpCut = false;
 
     const vyBefore = p.vy;
-    if (this.moveX(p, p.vx)) p.vx = 0;
+    if (this.moveX(p, p.vx)) {
+      // Ledge forgiveness: clipping a lip with the toes while airborne and steering into it
+      // pops the hero up onto the ledge instead of killing their speed against the wall.
+      const dir = Math.sign(p.vx);
+      if (!onGround && p.vy > -1.2 && ax * dir > 0 && this.tryLedgePop(dir, PHYS.ledgePop)) {
+        if (p.vy > 0) p.vy = 0;
+      } else {
+        p.vx = 0;
+      }
+    }
     if (this.moveY(p, p.vy, p.dropThru === 0)) {
-      if (vyBefore > 0) this.onLand(vyBefore);
-      p.vy = 0;
+      if (vyBefore > 0) {
+        // Landed this frame.
+        p.vy = 0;
+        p.onGround = true;
+        if (!this.touchGroundTiles()) this.onLand(vyBefore);
+      } else if (vyBefore < 0 && this.tryCornerSlip(Math.abs(p.vx) > 0.05 ? Math.sign(p.vx) : 0)) {
+        // Bonked a ceiling corner: slipped around it, keep rising.
+      } else {
+        p.vy = 0;
+      }
     }
 
-    p.moving = Math.abs(p.vx) > 0.35 && onGround;
+    p.moving = Math.abs(p.vx) > 0.35 && onGround && p.vy >= 0;
     if (p.moving) p.runT++;
-    // soft run dust while sprinting
-    if (p.moving && Math.abs(p.vx) > 1.55 && this.frame % 5 === 0) {
-      this.burst(pcx - p.facing * 3, p.y + p.h - 1, 1, '#b9aed6', 0.4, 0.012, 1);
+    // footfall dust kicked up behind the heels while sprinting
+    if (p.moving && Math.abs(p.vx) > 1.55 && p.runT % 7 === 0) {
+      this.dust(pcx - Math.sign(p.vx) * 2, p.y + p.h, 1, -Math.sign(p.vx), 0.7);
     }
     if (p.squash > 0) p.squash--;
     else if (p.squash < 0) p.squash++;
@@ -1823,9 +1924,14 @@ export class Game {
     this.checkPlayerHazards();
   }
 
-  private onLand(vy: number) {
+  /**
+   * Tiles that react to being stood on: bounce shrooms launch the player, crumbling
+   * blocks start to shake. Runs every grounded frame (walking onto one counts too).
+   * Returns true when the player was launched.
+   */
+  private touchGroundTiles(): boolean {
     const p = this.p;
-    const ty = Math.floor(Math.round(p.y + p.h) / TILE);
+    const ty = Math.floor((p.y + p.h) / TILE);
     const x0 = Math.floor(p.x / TILE);
     const x1 = Math.floor((p.x + p.w - 0.01) / TILE);
     for (let tx = x0; tx <= x1; tx++) {
@@ -1833,23 +1939,32 @@ export class Game {
       const k = `${tx},${ty}`;
       if (ch === 'b') {
         p.vy = PHYS.springSpeed;
+        p.ry = 0;
+        p.onGround = false;
         p.jumpCut = false;
         p.coyote = 0;
-        p.squash = -3; // spring launches with a stretch
+        p.jumpBuf = 0;
+        p.squash = -6; // spring launches with a stretch
         p.dashesLeft = this.stats.maxDashes;
         this.springSquash.set(k, 8);
         this.sfx.play('spring');
         this.burst(tx * TILE + 4, ty * TILE, 8, '#5cf2b8', 1.4, 0.05, 1, true);
-        return;
+        return true;
       }
       if (ch === 'c' && !this.crumbleGone.has(k) && !this.crumbleShake.has(k)) {
         this.crumbleShake.set(k, CRUMBLE_DELAY);
       }
     }
-    // Impact-scaled landing feedback: squash, dust, camera dip, and a hard-landing thud
+    return false;
+  }
+
+  /** One-shot touch-down feedback, scaled by how hard the player hit the ground. */
+  private onLand(vy: number) {
+    const p = this.p;
     const impact = Math.max(0, vy);
-    p.squash = impact > 3.1 ? 4 : impact > 2.1 ? 3 : 2;
-    this.burst(p.x + p.w / 2, p.y + p.h, Math.min(12, 3 + Math.round(impact * 1.8)), '#cfc6e8', 0.5 + impact * 0.3, 0.03, 1);
+    if (impact < 0.6) return; // stepped onto ground or spawned in place: no fanfare
+    p.squash = impact > 3.1 ? 8 : impact > 2.1 ? 6 : 4;
+    this.dust(p.x + p.w / 2, p.y + p.h, Math.min(10, 2 + Math.round(impact * 1.7)), 0, 0.75 + impact * 0.2);
     if (impact > 3.3) {
       this.camDip = Math.min(4.5, impact * 0.75);
       this.shake = 4;
@@ -1863,6 +1978,80 @@ export class Game {
     }
   }
 
+  /** Jump corner correction: nudge sideways (a few px) to slip past a ceiling corner. */
+  private tryCornerSlip(hdir: number): boolean {
+    const p = this.p;
+    const dirs = hdir > 0 ? [1] : hdir < 0 ? [-1] : [1, -1];
+    for (let i = 1; i <= PHYS.cornerSlip; i++) {
+      for (const d of dirs) {
+        if (!this.solidAt(p.x + d * i, p.y - 1, p.w, p.h, false)) {
+          p.x += d * i;
+          p.y -= 1;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Lift the player up to `maxUp` px if that clears the wall they just ran into. */
+  private tryLedgePop(dir: number, maxUp: number): boolean {
+    const p = this.p;
+    if (dir === 0) return false;
+    for (let i = 1; i <= maxUp; i++) {
+      if (this.solidAt(p.x, p.y - i, p.w, p.h, false)) return false; // no headroom
+      if (!this.solidAt(p.x + dir, p.y - i, p.w, p.h, false)) {
+        p.y -= i;
+        p.x += dir;
+        p.ry = 0;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // ----- Dust -----------------------------------------------------------------
+
+  private dustKey = '';
+  private dustPal: [string, string] = ['#cfc6e8', '#e6e0f5'];
+
+  /** Dust is tinted by the rock of the current biome. */
+  private dustColors(): [string, string] {
+    const base = this.floor.theme.stoneLight;
+    if (this.dustKey !== base) {
+      this.dustKey = base;
+      this.dustPal = [shade(base, 0.4), shade(base, 0.66)];
+    }
+    return this.dustPal;
+  }
+
+  /**
+   * Ground-hugging dust puffs: they skid sideways along the floor, drift up a little and
+   * shrink away. `dir` kicks them to one side (-1 / 1); 0 spreads them both ways.
+   */
+  private dust(x: number, y: number, n: number, dir = 0, power = 1) {
+    const [dc, dl] = this.dustColors();
+    for (let i = 0; i < n; i++) {
+      const side = dir !== 0 ? dir : i & 1 ? 1 : -1;
+      const s = (0.3 + Math.random() * 0.8) * power;
+      const life = 13 + Math.random() * 13;
+      this.particles.push({
+        x: x + side * Math.random() * 2 - 0.5,
+        y: y - 1 - Math.random() * 1.2,
+        vx: side * s,
+        vy: -(0.05 + Math.random() * 0.28) * Math.sqrt(power),
+        life,
+        max: life,
+        color: i % 3 === 0 ? dl : dc,
+        size: Math.random() < 0.5 ? 2 : 1,
+        grav: -0.006,
+        drag: 0.87,
+        shrink: true,
+      });
+    }
+    if (this.particles.length > 450) this.particles.splice(0, this.particles.length - 450);
+  }
+
   private updateDash() {
     const p = this.p;
     p.dashTime--;
@@ -1872,8 +2061,37 @@ export class Game {
     if (this.frame % 2 === 0) {
       this.burst(p.x + p.w / 2 - p.dirX * 0.7, p.y + p.h / 2 - p.dirY * 0.5, 1, '#ffe9c4', 0.5, 0, 1, true);
     }
-    const hx = this.moveX(p, p.dirX);
-    const hy = this.moveY(p, p.dirY, false);
+    // Dash-jump: jumping out of a grounded dash carries its momentum into a long, low leap.
+    if (
+      p.jumpBuf > 0 &&
+      p.dirY >= 0 &&
+      Math.abs(p.dirX) > 0.1 &&
+      p.dashTime <= PHYS.dashTime - 3 &&
+      this.solidAt(p.x, p.y + p.h, p.w, 1, true, p.y + p.h)
+    ) {
+      const dir = Math.sign(p.dirX);
+      p.state = 'normal';
+      p.trail = [];
+      p.vx = dir * PHYS.dashJumpX;
+      p.vy = PHYS.dashJumpY;
+      p.ry = 0;
+      p.jumpBuf = 0;
+      p.coyote = 0;
+      p.jumpCut = true;
+      p.lockTimer = 0;
+      p.squash = -5;
+      p.onGround = false;
+      this.camDip = -1.5;
+      this.sfx.play('jump');
+      this.dust(p.x + p.w / 2, p.y + p.h, 6, -dir, 1.6);
+      return;
+    }
+    let hx = this.moveX(p, p.dirX);
+    // clip a low lip mid-dash -> ride up over it instead of stopping dead
+    if (hx && this.tryLedgePop(Math.sign(p.dirX), PHYS.dashLedgePop)) hx = false;
+    let hy = this.moveY(p, p.dirY, false);
+    // upward dash grazing a ceiling corner -> slip around it
+    if (hy && p.dirY < 0 && this.tryCornerSlip(Math.sign(p.dirX))) hy = false;
 
     // Break crates & deal Bladed Dash damage if unlocked!
     this.smashCratesInBox({ x: p.x - 2, y: p.y - 2, w: p.w + 4, h: p.h + 4 });
@@ -3026,7 +3244,7 @@ export class Game {
       q.x += q.vx;
       q.y += q.vy;
       q.vy += q.grav;
-      q.vx *= 0.96;
+      q.vx *= q.drag ?? 0.96;
       q.life--;
     }
     this.particles = this.particles.filter((q) => q.life > 0);
@@ -3049,12 +3267,44 @@ export class Game {
     this.rings = this.rings.filter((r) => r.life > 0);
   }
 
+  /** Scarf physics: each point drifts back-and-down and is leashed to the one before it. */
+  private updateScarf() {
+    const p = this.p;
+    const N = 6;
+    const SEG = 1;
+    const ax0 = p.facing > 0 ? p.x + 0.5 : p.x + p.w - 0.5; // back of the neck
+    const ay0 = p.y + 4.5;
+    if (p.scarf.length !== N) {
+      p.scarf = Array.from({ length: N }, (_, i) => ({ x: ax0 - p.facing * i * 0.6, y: ay0 + i * 0.8 }));
+    }
+    const s = p.scarf;
+    s[0].x = ax0;
+    s[0].y = ay0;
+    const speed = p.state === 'dash' ? 1 : Math.min(1, Math.hypot(p.vx, p.vy) / 2.2);
+    for (let i = 1; i < N; i++) {
+      const a = s[i - 1];
+      const b = s[i];
+      // settles behind the shoulders at rest, streams and flutters when moving
+      b.x += -p.facing * 0.2 + Math.sin(this.frame * 0.27 + i * 1.3) * 0.18 * speed;
+      b.y += 0.24 - speed * 0.12 + Math.cos(this.frame * 0.33 + i * 1.9) * 0.16 * speed + Math.sin(this.frame * 0.045 + i) * 0.03;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const d = Math.hypot(dx, dy) || 0.001;
+      if (d > SEG) {
+        b.x = a.x + (dx / d) * SEG;
+        b.y = a.y + (dy / d) * SEG;
+      }
+    }
+  }
+
   private updateCamera() {
     const p = this.p;
     const maxX = Math.max(0, this.lw * TILE - VIEW_W);
     const maxY = Math.max(0, this.lh * TILE - VIEW_H);
-    const pcx = p.x + p.w / 2;
-    const pcy = p.y + p.h / 2;
+    // Follow the hero's true sub-pixel position (x + remainder) so the camera glides at a
+    // constant speed instead of inheriting the 2,2,3,2... pixel stepping of the sprite.
+    const pcx = p.x + p.rx + p.w / 2;
+    const pcy = p.y + p.ry + p.h / 2;
     const smooth = this.settings.smoothCam;
 
     // Velocity + facing lookahead, itself eased so the camera never snaps.
@@ -3155,6 +3405,22 @@ export class Game {
     const x1 = this.camX + VIEW_W + 12;
     const y0 = this.camY - 18;
     const y1 = this.camY + VIEW_H + 12;
+    // Foliage reacts to the hero: blades are pushed over in the direction of travel when
+    // brushed, then spring back a moment after.
+    const pl = this.p;
+    const alive = pl.state !== 'dead';
+    const pcx = pl.x + pl.w / 2;
+    const feet = pl.y + pl.h;
+    const pdir = Math.abs(pl.vx) > 0.3 ? Math.sign(pl.vx) : 0;
+    const brush = (d: Decor, near: boolean, cx: number) => {
+      const target = near ? (pdir !== 0 ? pdir : cx >= pcx ? 1 : -1) : 0;
+      const cur = d.bend ?? 0;
+      const rate = target !== 0 ? 0.4 : 0.12;
+      const next = Math.abs(target - cur) < 0.05 ? target : cur + (target - cur) * rate;
+      d.bend = next;
+      return next > 0.5 ? 1 : next < -0.5 ? -1 : 0;
+    };
+    const lim = (v: number) => (v > 1 ? 1 : v < -1 ? -1 : v);
     for (const d of this.decor) {
       if (d.x < x0 || d.x > x1 || d.y < y0 || d.y > y1) continue;
       if (emissiveOnly && d.kind !== 'crystal' && d.kind !== 'vent') continue;
@@ -3163,21 +3429,30 @@ export class Game {
       switch (d.kind) {
         case 'grass': {
           const sway = Math.sin(this.frame * 0.05 + d.seed) > 0.6 ? 1 : 0;
+          const b = brush(d, alive && Math.abs(feet - y) <= 3 && Math.abs(pcx - (x + 3)) < 6, x + 3);
           ctx.fillStyle = '#3f8f4e';
-          ctx.fillRect(x + 1, y - 2, 1, 2);
+          ctx.fillRect(x + 1, y - 1, 1, 1);
+          ctx.fillRect(x + 1 + b, y - 2, 1, 1);
           ctx.fillRect(x + 4, y - 1, 1, 1);
           ctx.fillStyle = '#63c46a';
-          ctx.fillRect(x + 2 + sway, y - 3, 1, 3);
-          ctx.fillRect(x + 5, y - 2, 1, 2);
+          ctx.fillRect(x + 2, y - 1, 1, 1);
+          // a trodden blade leans over and loses a pixel of height
+          if (b !== 0) ctx.fillRect(x + 2 + b, y - 2, 1, 1);
+          else ctx.fillRect(x + 2 + sway, y - 3, 1, 2);
+          ctx.fillRect(x + 5, y - 1, 1, 1);
+          ctx.fillRect(x + 5 + b, y - 2, 1, 1);
           break;
         }
         case 'flower': {
+          const b = brush(d, alive && Math.abs(feet - y) <= 3 && Math.abs(pcx - (x + 3)) < 6, x + 3);
+          const dip = b !== 0 ? 1 : 0; // the head nods down as the stem is pushed over
           ctx.fillStyle = '#3f8f4e';
-          ctx.fillRect(x + 3, y - 3, 1, 3);
+          ctx.fillRect(x + 3, y - 1, 1, 1);
+          ctx.fillRect(x + 3 + b, y - 3 + dip, 1, 2 - dip);
           ctx.fillStyle = d.seed > 50 ? '#ffe066' : '#ff9ec4';
-          ctx.fillRect(x + 2, y - 5, 3, 2);
+          ctx.fillRect(x + 2 + b, y - 5 + dip, 3, 2);
           ctx.fillStyle = '#ffffff';
-          ctx.fillRect(x + 3, y - 5, 1, 1);
+          ctx.fillRect(x + 3 + b, y - 5 + dip, 1, 1);
           break;
         }
         case 'stalactite': {
@@ -3202,12 +3477,16 @@ export class Game {
         case 'vine': {
           const sway = Math.sin(this.frame * 0.04 + d.seed) > 0.5 ? 1 : 0;
           const len = 4 + Math.floor(d.seed % 5);
+          // hanging vines swing aside when the hero pushes through them
+          const b = brush(d, alive && Math.abs(pcx - (x + 3)) < 5 && pl.y < y + len && feet > y + 2, x + 3);
+          const mid = lim(sway + b);
+          const tip = mid + (len > 5 ? b : 0);
           ctx.fillStyle = '#2f7a48';
-          for (let i = 0; i < len; i++) ctx.fillRect(x + 3 + (i > 2 ? sway : 0), y + i, 1, 1);
+          for (let i = 0; i < len; i++) ctx.fillRect(x + 3 + (i > 4 ? tip : i > 2 ? mid : 0), y + i, 1, 1);
           ctx.fillStyle = '#4fb86a';
           ctx.fillRect(x + 4, y + 1, 1, 1);
-          ctx.fillRect(x + 2 + sway, y + 3, 1, 1);
-          ctx.fillRect(x + 4 + sway, y + len - 1, 1, 1);
+          ctx.fillRect(x + 2 + mid, y + 3, 1, 1);
+          ctx.fillRect(x + 4 + (len - 1 > 4 ? tip : mid), y + len - 1, 1, 1);
           break;
         }
         case 'crystal': {
@@ -3891,6 +4170,7 @@ export class Game {
     let pose = PLAYER_POSES.stand;
     let flip = p.facing < 0;
     let dx = 0; // horizontal lean offset (in facing direction)
+    let lift = 0; // run-cycle bounce: the passing frames ride 1px higher
     if (p.atkAnim > 0) {
       const prog = 1 - p.atkAnim / Math.max(1, p.atkAnimMax);
       const wind = prog < 0.42; // anticipation before the strike lands
@@ -3923,6 +4203,7 @@ export class Game {
       const fr = (p.runT >> shift) & 3;
       pose = [PLAYER_POSES.runA, PLAYER_POSES.runB, PLAYER_POSES.runC, PLAYER_POSES.runB][fr];
       dx = p.facing;
+      if ((fr & 1) === 1 && spd > 0.5 && p.squash === 0) lift = -1;
     } else {
       // idle: occasional blink + slow breathing bob
       pose = (this.frame % 168) > 158 ? PLAYER_POSES.standBlink : PLAYER_POSES.stand;
@@ -3932,12 +4213,36 @@ export class Game {
 
     this.drawShadowUnder(ctx, p.x + p.w / 2, p.y + p.h, 9);
 
+    // Scarf: dark rim first (so it never overdraws the body), cloth pixels after the sprite.
+    // A small travelling ripple (growing toward the tip, across the direction of travel)
+    // keeps the cloth alive at full speed, where the rope alone would pull dead straight.
+    const scarf = p.scarf;
+    const flutter = p.state === 'dash' ? 0.5 : Math.min(1, Math.hypot(p.vx, p.vy) / 2.2);
+    const acrossY = p.state === 'dash' ? Math.abs(p.dirX) >= Math.abs(p.dirY) : Math.abs(p.vx) >= Math.abs(p.vy);
+    const scarfPx: number[] = [];
+    for (let i = 1; i < scarf.length; i++) {
+      const wave = Math.sin(this.frame * 0.42 - i * 1.15) * (i / scarf.length) * 1.15 * flutter;
+      scarfPx.push(Math.floor(scarf[i].x + (acrossY ? 0 : wave)), Math.floor(scarf[i].y + (acrossY ? wave : 0)) + bob + lift);
+    }
+    ctx.fillStyle = OUTLINE;
+    for (let i = 0; i < scarfPx.length; i += 2) {
+      ctx.fillRect(scarfPx[i] - 1, scarfPx[i + 1], 3, 1);
+      ctx.fillRect(scarfPx[i], scarfPx[i + 1] - 1, 1, 3);
+    }
+
     // squash > 0 compresses (landing), squash < 0 stretches (jumping) — feet stay planted
-    drawSprite(ctx, pose, pal, Math.round(p.x) - 1 + dx, Math.round(p.y) + bob, {
+    // Idle breathing compresses the sprite by a row (feet stay planted) rather than sinking
+    // the whole body a pixel into the floor.
+    drawSprite(ctx, pose, pal, Math.round(p.x) - 1 + dx, Math.round(p.y) + lift, {
       flip,
-      squash: p.squash,
+      squash: p.squash !== 0 ? p.squash : bob,
       outline: this.hurtFlash > 4 ? '#7a1028' : OUTLINE,
     });
+
+    for (let i = scarfPx.length - 2; i >= 0; i -= 2) {
+      ctx.fillStyle = i >= scarfPx.length - 4 ? pal.c : pal.C;
+      ctx.fillRect(scarfPx[i], scarfPx[i + 1], 1, 1);
+    }
   }
 
   private drawDrop(ctx: CanvasRenderingContext2D, d: WorldDrop) {
@@ -4158,7 +4463,41 @@ export class Game {
     return out;
   }
 
+  private buffer: HTMLCanvasElement;
+  private outCtx: CanvasRenderingContext2D;
+  private presentFit = -1;
+
   private render() {
+    this.renderFrame();
+    this.present();
+  }
+
+  /**
+   * Blit the native frame to the visible canvas. The backing store is the smallest integer
+   * multiple of 320x180 that covers the canvas in device pixels. When that is an exact fit
+   * the image is shown 1:1; otherwise the browser smoothly scales the integer-upscaled frame
+   * down, so pixels stay evenly sized (no "fat column" shimmer while the camera scrolls).
+   */
+  private present() {
+    const out = this.canvas;
+    const cssW = out.clientWidth || 0;
+    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    const fit = cssW > 0 ? (cssW * dpr) / VIEW_W : 1;
+    const k = clamp(Math.ceil(fit - 0.02), 1, 12);
+    if (out.width !== VIEW_W * k || out.height !== VIEW_H * k) {
+      out.width = VIEW_W * k;
+      out.height = VIEW_H * k;
+    }
+    if (fit !== this.presentFit) {
+      this.presentFit = fit;
+      if (out.style) out.style.imageRendering = Math.abs(fit - k) < 0.02 ? 'pixelated' : 'auto';
+    }
+    const o = this.outCtx;
+    o.imageSmoothingEnabled = false;
+    o.drawImage(this.buffer, 0, 0, out.width, out.height);
+  }
+
+  private renderFrame() {
     const ctx = this.ctx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
@@ -4167,8 +4506,10 @@ export class Game {
     // 1. Background sky / cavern rock ribs
     this.drawParallaxCavern(ctx);
 
-    const cx = Math.round(this.camX);
-    const cy = Math.round(this.camY);
+    // Pixel-stable camera: quantise the camera with the same sub-pixel phase as the hero, so
+    // the sprite never jitters by a pixel against the scrolling world while running.
+    const cx = clamp(Math.round(this.camX - this.p.rx), 0, Math.max(0, this.lw * TILE - VIEW_W));
+    const cy = clamp(Math.round(this.camY - this.p.ry), 0, Math.max(0, this.lh * TILE - VIEW_H));
     let sx = 0;
     let sy = 0;
     if (this.shake > 0 && this.settings.shake) {
@@ -4252,9 +4593,12 @@ export class Game {
     // 7. Non-emissive dust/stone particles
     for (const q of this.particles) {
       if (q.emissive) continue;
-      ctx.globalAlpha = Math.max(0, q.life / q.max);
+      const lf = Math.max(0, q.life / q.max);
+      // dust fades in crisp steps and shrinks as it settles (no smeary alpha ramp)
+      ctx.globalAlpha = q.shrink ? (lf > 0.45 ? 0.85 : lf > 0.2 ? 0.6 : 0.35) : lf;
+      const sz = q.shrink && lf < 0.55 ? Math.max(1, q.size - 1) : q.size;
       ctx.fillStyle = q.color;
-      ctx.fillRect(Math.round(q.x), Math.round(q.y), q.size, q.size);
+      ctx.fillRect(Math.round(q.x), Math.round(q.y) - (sz - 1), sz, sz);
     }
     this.drawMotes(ctx, false);
     ctx.globalAlpha = 1;
@@ -4350,8 +4694,14 @@ export class Game {
     // Emissive sparks & embers
     for (const q of this.particles) {
       if (!q.emissive) continue;
-      ctx.globalAlpha = Math.max(0, q.life / q.max);
+      const lf = Math.max(0, q.life / q.max);
       ctx.fillStyle = q.color;
+      // fast sparks leave a one-pixel motion streak behind them
+      if (q.vx * q.vx + q.vy * q.vy > 0.5) {
+        ctx.globalAlpha = lf * 0.45;
+        ctx.fillRect(Math.round(q.x - q.vx), Math.round(q.y - q.vy), q.size, q.size);
+      }
+      ctx.globalAlpha = lf;
       ctx.fillRect(Math.round(q.x), Math.round(q.y), q.size, q.size);
     }
     ctx.globalAlpha = 1;

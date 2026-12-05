@@ -299,11 +299,13 @@ export class PixelLighting {
         // Little-endian ABGR 32-bit pack
         multU32[idx] = (255 << 24) | (mb << 16) | (mg << 8) | mr;
 
-        // Subtle warm overbright bloom right around flames, lanterns & spells
-        if (rr > 1.05 || gg > 1.05 || bb > 1.05) {
-          const er = Math.min(95, Math.max(0, ((rr - 1.02) * 105) | 0));
-          const eg = Math.min(85, Math.max(0, ((gg - 1.02) * 95) | 0));
-          const eb = Math.min(95, Math.max(0, ((bb - 1.02) * 105) | 0));
+        // Subtle warm overbright bloom right around flames, lanterns & spells. Kept gentle and
+        // capped low so sprites standing in the light keep their own colours instead of
+        // bleaching out to white (the hero stands inside their own lantern glow all game).
+        if (rr > 1.12 || gg > 1.12 || bb > 1.12) {
+          const er = Math.min(44, Math.max(0, ((rr - 1.08) * 58) | 0));
+          const eg = Math.min(36, Math.max(0, ((gg - 1.08) * 50) | 0));
+          const eb = Math.min(40, Math.max(0, ((bb - 1.08) * 54) | 0));
           glowU32[idx] = (255 << 24) | (eb << 16) | (eg << 8) | er;
         } else {
           glowU32[idx] = 0;
