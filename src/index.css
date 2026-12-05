@@ -1,0 +1,30 @@
+@import url("https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap");
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: #0b0716;
+}
+
+.pixel {
+  font-family: "Press Start 2P", ui-monospace, monospace;
+  -webkit-font-smoothing: none;
+  letter-spacing: 0;
+}
+
+button {
+  font-family: "Press Start 2P", ui-monospace, monospace;
+  outline: none;
+}
+
+button:focus-visible {
+  outline: 2px dashed #ffd1e0;
+  outline-offset: 4px;
+}
