@@ -60,4 +60,18 @@ recovered when leaving a floor, new elite/boss telegraphs, and richer minimap.
 
 **Audio** — generative chiptune ambience that changes mood per biome.
 
+## Polish pass
+
+**Pixel-art style** — every sprite now has a cached 1px outline (elites and attack wind-ups get a
+tinted one), plus soft blob shadows on the ground under the player, monsters, chests and loot.
+The player gets helm/cloak highlights; hit-flashes are white silhouettes instead of boxes. The
+sky is an ordered-dither gradient with a pixel moon and halo, twinkling stars, drifting clouds
+and three crisp parallax ridge layers with rim light (no more anti-aliased polygons). Stone tiles
+gained strata, pebbles, cracks, soft top lips and rounded corners; camp ground has turf, the
+Mosstone Caverns have moss and drips, obsidian has glowing cracks; ore veins glint. The campfire,
+anvil and obelisk are redrawn as animated sprites.
+
+**Game feel** — slimes wobble and stretch in the air, spinning coins, item glints, bobbing elite
+crowns, and a title screen with rising embers, flickering title glow and a blinking prompt.
+
 Progress saves automatically to `localStorage` (`emberdelve-arpg-v2`).

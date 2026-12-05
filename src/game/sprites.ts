@@ -32,16 +32,16 @@ export function drawRows(
 
 // --- Player: The Delver (8x10) with helm lamp, cloak, belt and sword (W) ---
 const P_HEAD = [
-  '..HHHH..',
-  '.HHHLLL.',
+  '..HhHH..',
+  '.HhHLLL.',
   '.HSSSSH.',
   '.HSESES.',
   '..CCCC..',
 ];
 
-const P_HEAD_BLINK = ['..HHHH..', '.HHHLLL.', '.HSSSSH.', '.HSSSSS.', '..CCCC..'];
+const P_HEAD_BLINK = ['..HhHH..', '.HhHLLL.', '.HSSSSH.', '.HSSSSS.', '..CCCC..'];
 
-const P_TORSO = ['CCBBBBCC', '.GBBBBG.', '..BBBB..'];
+const P_TORSO = ['CcBBBBcC', '.GBBBBG.', '..BbBB..'];
 const P_LEGS_STAND = ['..D..D..', '..D..D..'];
 
 export const PLAYER_POSES = {
@@ -65,9 +65,24 @@ export const PLAYER_POSES = {
   slashFin: [...P_HEAD, '.CBBBWWW', '.GBBBBG.', '..BBBB..', '.D...D..', 'D.....D.'],
 };
 
+/** Lighten (amt > 0) or darken (amt < 0) a #rrggbb colour. */
+export function shade(hex: string, amt: number): string {
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return hex;
+  const n = parseInt(hex.slice(1), 16);
+  const f = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(amt >= 0 ? v + (255 - v) * amt : v * (1 + amt))));
+  const r = f((n >> 16) & 255);
+  const g = f((n >> 8) & 255);
+  const b = f(n & 255);
+  return '#' + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1);
+}
+
 export function playerPalette(cloak: string, helmColor = '#8d99ae', lampGlow = '#ffe380', weapon = '#dce6ff'): Palette {
   return {
     H: helmColor,
+    h: shade(helmColor, 0.35),
+    c: shade(cloak, -0.3),
+    b: '#2b2640',
     L: lampGlow,
     S: '#ffd9bf',
     E: '#161524',
@@ -436,3 +451,204 @@ export function fillCircle(
     }
   }
 }
+
+
+// ---------------------------------------------------------------------------
+// Outlined sprites, shadows and hit-flash silhouettes
+// ---------------------------------------------------------------------------
+
+export const OUTLINE = '#0c0812';
+
+const maskCache = new WeakMap<string[], Int16Array>();
+const squashCache = new WeakMap<string[], { up?: string[]; down?: string[] }>();
+
+const isSolidCh = (ch: string | undefined) => ch !== undefined && ch !== '.' && ch !== ' ';
+
+/** Outline pixels (4-neighbour border around opaque pixels), cached per sprite. */
+function outlineMask(rows: string[]): Int16Array {
+  const hit = maskCache.get(rows);
+  if (hit) return hit;
+  const out: number[] = [];
+  const h = rows.length;
+  const w = rows[0].length;
+  for (let r = -1; r <= h; r++) {
+    for (let c = -1; c <= w; c++) {
+      if (isSolidCh(rows[r]?.[c])) continue;
+      if (
+        isSolidCh(rows[r - 1]?.[c]) ||
+        isSolidCh(rows[r + 1]?.[c]) ||
+        isSolidCh(rows[r]?.[c - 1]) ||
+        isSolidCh(rows[r]?.[c + 1])
+      ) {
+        out.push(c, r);
+      }
+    }
+  }
+  const arr = Int16Array.from(out);
+  maskCache.set(rows, arr);
+  return arr;
+}
+
+/** Integer squash (drop mid row) / stretch (duplicate mid row), cached. */
+function squashRows(rows: string[], squash: number): string[] {
+  let entry = squashCache.get(rows);
+  if (!entry) {
+    entry = {};
+    squashCache.set(rows, entry);
+  }
+  const mid = rows.length >> 1;
+  if (squash > 0) return (entry.down ??= rows.filter((_, i) => i !== mid));
+  return (entry.up ??= rows.flatMap((r, i) => (i === mid ? [r, r] : [r])));
+}
+
+export interface SpriteOpts {
+  flip?: boolean;
+  /** > 0 compresses, < 0 stretches (feet planted). Ignored when scale > 1. */
+  squash?: number;
+  scale?: number;
+  /** Outline colour; null disables. Defaults to OUTLINE. */
+  outline?: string | null;
+  /** Draw as a solid white silhouette (hit flash). */
+  white?: boolean;
+  tint?: string;
+}
+
+export function drawSprite(
+  ctx: CanvasRenderingContext2D,
+  srcRows: string[],
+  pal: Palette,
+  x: number,
+  y: number,
+  o: SpriteOpts = {}
+) {
+  const scale = o.scale ?? 1;
+  const flip = o.flip ?? false;
+  const rx = Math.round(x);
+  let ry = Math.round(y);
+  let rows = srcRows;
+  if (scale === 1 && o.squash) {
+    rows = squashRows(srcRows, o.squash);
+    ry += o.squash > 0 ? 1 : -1;
+  }
+  const w = rows[0].length;
+  const outline = o.outline === undefined ? OUTLINE : o.outline;
+  if (outline) {
+    const m = outlineMask(rows);
+    ctx.fillStyle = outline;
+    for (let i = 0; i < m.length; i += 2) {
+      const px = flip ? w - 1 - m[i] : m[i];
+      ctx.fillRect(rx + px * scale, ry + m[i + 1] * scale, scale, scale);
+    }
+  }
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    for (let c = 0; c < row.length; c++) {
+      const ch = row[c];
+      const col = o.white ? (isSolidCh(ch) ? '#ffffff' : undefined) : pal[ch];
+      if (!col) continue;
+      const px = flip ? w - 1 - c : c;
+      ctx.fillStyle = col;
+      ctx.fillRect(rx + px * scale, ry + r * scale, scale, scale);
+    }
+  }
+}
+
+/** Soft pixel blob shadow with a dithered rim, centred on cx at ground height gy. */
+export function drawBlobShadow(ctx: CanvasRenderingContext2D, cx: number, gy: number, w: number, alpha = 0.45) {
+  const hw = Math.max(2, Math.round(w / 2));
+  const x = Math.round(cx);
+  const y = Math.round(gy);
+  ctx.save();
+  ctx.fillStyle = '#05030a';
+  ctx.globalAlpha = alpha;
+  ctx.fillRect(x - hw + 1, y, hw * 2 - 2, 1);
+  ctx.globalAlpha = alpha * 0.55;
+  ctx.fillRect(x - hw, y, 1, 1);
+  ctx.fillRect(x + hw - 1, y, 1, 1);
+  ctx.fillRect(x - hw + 2, y + 1, hw * 2 - 4, 1);
+  ctx.restore();
+}
+
+// --- Camp props ---------------------------------------------------------------
+export const FIRE_PAL: Palette = {
+  Y: '#ffd24c',
+  O: '#ff6e24',
+  R: '#c8321e',
+  W: '#fffbe0',
+  L: '#8c5832',
+  d: '#4a2a16',
+};
+
+export const FIRE_A = [
+  '...Y....',
+  '..YOY...',
+  '.OYWYO..',
+  '.OYWWYO.',
+  'ROYWWYOR',
+  '.ROYYOR.',
+  'dLLLLLLd',
+  'LddLLddL',
+];
+
+export const FIRE_B = [
+  '....Y...',
+  '...YOY..',
+  '..OYWYO.',
+  '.OYWWYO.',
+  'ROYWWYOR',
+  '.ROYYOR.',
+  'dLLLLLLd',
+  'LddLLddL',
+];
+
+export const FIRE_C = [
+  '..Y.....',
+  '.YOY.Y..',
+  '.OYWYOY.',
+  '.OYWWYO.',
+  'ROYWWYOR',
+  '.ROYYOR.',
+  'dLLLLLLd',
+  'LddLLddL',
+];
+
+export const ANVIL_PAL: Palette = {
+  H: '#8b97b5',
+  h: '#dce6ff',
+  s: '#586079',
+  d: '#363c4f',
+};
+
+export const ANVIL_ROWS = [
+  'hhhhhhhhhs',
+  'hHHHHHHHHs',
+  '.sHHHHHHs.',
+  '..ssHHss..',
+  '...dHHd...',
+  '..dddddd..',
+  '.dddddddd.',
+];
+
+export const OBELISK_PAL: Palette = {
+  h: '#7a63a8',
+  P: '#4a3a70',
+  d: '#2a2145',
+  G: '#cf6eff',
+};
+
+export const OBELISK_ROWS = [
+  '...hh...',
+  '..hPPd..',
+  '.hPPPPd.',
+  '.hPGGPd.',
+  '.hPGGPd.',
+  '.hPPPPd.',
+  '.hPGPPd.',
+  '.hPPGPd.',
+  '.hPGGPd.',
+  '.hPPPPd.',
+  'hhPPPPdd',
+  'hPPPPPPd',
+  'hPPPPPPd',
+  'dddddddd',
+];

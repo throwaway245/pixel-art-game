@@ -132,3 +132,80 @@ canvas {
     display: flex;
   }
 }
+
+.ember {
+  position: absolute;
+  bottom: -4%;
+  opacity: 0;
+  pointer-events: none;
+  animation-name: emberRise;
+  animation-timing-function: steps(28, end);
+  animation-iteration-count: infinite;
+}
+
+@keyframes emberRise {
+  0% {
+    transform: translate(0, 0);
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  50% {
+    transform: translate(calc(var(--u) * 5), -55vh);
+  }
+  100% {
+    transform: translate(calc(var(--u) * -4), -110vh);
+    opacity: 0;
+  }
+}
+
+.title-glow {
+  animation: titleGlow 2.4s steps(6, jump-none) infinite;
+}
+
+@keyframes titleGlow {
+  0%,
+  100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.12);
+  }
+}
+
+.title-in {
+  animation: titleIn 0.6s steps(6, end) both;
+}
+
+@keyframes titleIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.blink-step {
+  animation: blinkStep 1.2s steps(1, end) infinite;
+}
+
+@keyframes blinkStep {
+  0%,
+  60% {
+    opacity: 1;
+  }
+  61%,
+  100% {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ember,
+  .title-glow,
+  .blink-step {
+    animation: none;
+  }
+}

@@ -441,8 +441,23 @@ export function TitleScreen({
   ];
 
   return (
-    <div className="pixel absolute inset-0 flex flex-col items-center justify-center" style={{ background: 'rgba(5, 3, 10, 0.6)' }}>
+    <div className="pixel title-in absolute inset-0 flex flex-col items-center justify-center overflow-hidden" style={{ background: 'rgba(5, 3, 10, 0.6)' }}>
+      {Array.from({ length: 26 }, (_, i) => (
+        <span
+          key={i}
+          className="ember"
+          style={{
+            left: `${(i * 37 + 11) % 100}%`,
+            width: u(i % 4 === 0 ? 1.4 : 1),
+            height: u(i % 4 === 0 ? 1.4 : 1),
+            animationDuration: `${5 + (i % 7)}s`,
+            animationDelay: `-${(i * 1.7) % 9}s`,
+            background: i % 3 === 0 ? '#ffe9a8' : i % 3 === 1 ? '#ff9a3c' : '#ff6a2a',
+          }}
+        />
+      ))}
       <div
+        className="title-glow"
         style={{
           fontSize: u(21),
           color: '#ffd27d',
@@ -467,7 +482,11 @@ export function TitleScreen({
         )}
       </div>
 
-      <div className="flex items-center" style={{ gap: u(3), marginTop: u(4) }}>
+      <div className="blink-step" style={{ fontSize: u(2.4), color: '#b9a98f', marginTop: u(3.5) }}>
+        PRESS ENTER
+      </div>
+
+      <div className="flex items-center" style={{ gap: u(3), marginTop: u(3) }}>
         {hasSave &&
           (!confirmNew ? (
             <Btn tone="crimson" size={2.8} onClick={() => setConfirmNew(true)}>

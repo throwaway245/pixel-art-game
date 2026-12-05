@@ -51,11 +51,21 @@ import {
   TORCH_A,
   TORCH_B,
   TORCH_PAL,
-  drawRows,
-  drawRowsFx,
+  drawBlobShadow,
+  drawSprite,
   fillCircle,
   hash,
+  ANVIL_PAL,
+  ANVIL_ROWS,
+  FIRE_A,
+  FIRE_B,
+  FIRE_C,
+  FIRE_PAL,
+  OBELISK_PAL,
+  OBELISK_ROWS,
+  OUTLINE,
   playerPalette,
+  shade,
   type Palette,
 } from './sprites';
 import {
@@ -342,26 +352,88 @@ function mixHex(a: string, b: string, t: number) {
   return `rgb(${r},${g},${bl})`;
 }
 
+const BAYER_16 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => (v + 0.5) / 16);
+const MOON = { x: 196, y: 40, r: 8 };
+
+function hexRgb(h: string): [number, number, number] {
+  const n = parseInt(h.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/** Ordered-dither sky gradient (no smooth banding) with a moon, halo and stars on the surface. */
 function buildBackdrop(th: BiomeTheme, isSurface: boolean): HTMLCanvasElement {
   const c = document.createElement('canvas');
   c.width = VIEW_W;
   c.height = VIEW_H;
   const g = c.getContext('2d');
   if (!g) return c;
-  const bands = 18;
-  for (let i = 0; i < bands; i++) {
-    g.fillStyle = mixHex(th.skyTop, th.skyBottom, i / (bands - 1));
-    g.fillRect(0, Math.floor((i * VIEW_H) / bands), VIEW_W, Math.ceil(VIEW_H / bands) + 1);
+  const img = g.createImageData(VIEW_W, VIEW_H);
+  const px = new Uint32Array(img.data.buffer);
+  const top = hexRgb(th.skyTop);
+  const bot = hexRgb(th.skyBottom);
+  const STEPS = 10;
+  const haloCol = hexRgb('#8ea2ff');
+  for (let y = 0; y < VIEW_H; y++) {
+    const f = (y / (VIEW_H - 1)) * (STEPS - 1);
+    const lo = Math.floor(f);
+    const frac = f - lo;
+    for (let x = 0; x < VIEW_W; x++) {
+      const thr = BAYER_16[((y & 3) << 2) | (x & 3)];
+      const k = (frac > thr ? lo + 1 : lo) / (STEPS - 1);
+      let r = top[0] + (bot[0] - top[0]) * k;
+      let gg = top[1] + (bot[1] - top[1]) * k;
+      let b = top[2] + (bot[2] - top[2]) * k;
+      if (isSurface) {
+        const d = Math.hypot(x - MOON.x, y - MOON.y);
+        const glow = Math.pow(Math.max(0, 1 - d / 40), 1.8) * 0.5;
+        if (glow > 0) {
+          const q = Math.floor(glow * 7 + thr) / 7;
+          r += (haloCol[0] - r) * q;
+          gg += (haloCol[1] - gg) * q;
+          b += (haloCol[2] - b) * q;
+        }
+      }
+      px[y * VIEW_W + x] = (255 << 24) | ((b | 0) << 16) | ((gg | 0) << 8) | (r | 0);
+    }
   }
+  g.putImageData(img, 0, 0);
+
   if (isSurface) {
-    for (let i = 0; i < 65; i++) {
+    // stars: mostly dim, a few bright with cross sparkle
+    for (let i = 0; i < 90; i++) {
       const x = Math.floor(hash(i, 3) * VIEW_W);
-      const y = Math.floor(hash(i, 11) * VIEW_H * 0.58);
-      g.fillStyle = hash(i, 5) > 0.75 ? '#fff6d6' : '#b8c4ff';
-      g.globalAlpha = 0.4 + hash(i, 7) * 0.6;
+      const y = Math.floor(hash(i, 11) * VIEW_H * 0.62);
+      if (Math.hypot(x - MOON.x, y - MOON.y) < 14) continue;
+      const v = hash(i, 5);
+      g.fillStyle = v > 0.86 ? '#fff6d6' : v > 0.5 ? '#b8c4ff' : '#6d78b8';
+      g.globalAlpha = 0.45 + hash(i, 7) * 0.55;
       g.fillRect(x, y, 1, 1);
+      if (v > 0.95) {
+        g.globalAlpha = 0.4;
+        g.fillRect(x - 1, y, 1, 1);
+        g.fillRect(x + 1, y, 1, 1);
+        g.fillRect(x, y - 1, 1, 1);
+        g.fillRect(x, y + 1, 1, 1);
+      }
     }
     g.globalAlpha = 1;
+    // pixel moon: body, terminator shading and craters
+    const { x: mx, y: my, r: mr } = MOON;
+    for (let y = -mr; y <= mr; y++) {
+      for (let x = -mr; x <= mr; x++) {
+        const d = Math.hypot(x + 0.5, y + 0.5);
+        if (d > mr) continue;
+        const lit = x * 0.7 + y * 0.7 > 3.2 ? 0 : 1;
+        g.fillStyle = d > mr - 1 ? '#c9c7b6' : lit ? '#f6f0d4' : '#c8c3a4';
+        g.fillRect(mx + x, my + y, 1, 1);
+      }
+    }
+    g.fillStyle = '#d3cdae';
+    g.fillRect(mx - 3, my - 3, 2, 2);
+    g.fillRect(mx + 1, my - 1, 3, 2);
+    g.fillRect(mx - 2, my + 2, 2, 1);
+    g.fillStyle = '#e9e3c4';
+    g.fillRect(mx - 3, my - 3, 1, 1);
   }
   return c;
 }
@@ -3263,25 +3335,67 @@ export class Game {
 
   private drawParallaxCavern(ctx: CanvasRenderingContext2D) {
     const th = this.floor.theme;
+    const surface = this.floor.depth === 0;
     ctx.drawImage(this.backdrop, 0, 0);
 
-    // Distant subterranean rock ribs / mountain silhouettes
+    if (surface) {
+      // twinkling stars + slow drifting cloud wisps
+      for (let i = 0; i < 16; i++) {
+        const x = Math.floor(hash(i, 91) * VIEW_W);
+        const y = Math.floor(hash(i, 17) * VIEW_H * 0.5);
+        const tw = Math.sin(this.frame * 0.04 + i * 2.1);
+        if (tw > 0.55) {
+          ctx.fillStyle = '#ffffff';
+          ctx.globalAlpha = 0.9;
+          ctx.fillRect(x, y, 1, 1);
+          ctx.globalAlpha = 0.35;
+          ctx.fillRect(x - 1, y, 3, 1);
+          ctx.fillRect(x, y - 1, 1, 3);
+        }
+      }
+      ctx.globalAlpha = 1;
+      for (let i = 0; i < 6; i++) {
+        const w = 34 + Math.floor(hash(i, 4) * 40);
+        const span = VIEW_W + w * 2;
+        const x = ((hash(i, 8) * span + this.frame * (0.04 + hash(i, 2) * 0.04) - this.camX * 0.05) % span + span) % span - w;
+        const y = 22 + Math.floor(hash(i, 6) * 58);
+        ctx.fillStyle = '#9aa6e8';
+        ctx.globalAlpha = 0.07 + hash(i, 12) * 0.05;
+        ctx.fillRect(Math.round(x), y, w, 2);
+        ctx.fillRect(Math.round(x + 5), y - 1, w - 12, 1);
+        ctx.fillRect(Math.round(x + 9), y + 2, w - 20, 1);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // Distant subterranean rock ribs / mountain silhouettes, drawn per pixel column so the
+    // edges stay perfectly crisp, each with a thin rim light on its ridge line.
     const layers = [
-      { col: th.bgMid, base: 112, amp: 14, par: 0.14, f: 0.025 },
-      { col: th.bgDark, base: 138, amp: 10, par: 0.28, f: 0.042 },
+      { col: mixHex(th.skyBottom, th.bgMid, 0.55), rim: null as string | null, base: 98, amp: 12, par: 0.07, f: 0.018 },
+      { col: th.bgMid, rim: shade(th.bgMid, 0.22), base: 116, amp: 14, par: 0.14, f: 0.025 },
+      { col: th.bgDark, rim: shade(th.bgDark, 0.2), base: 138, amp: 10, par: 0.28, f: 0.042 },
     ];
     for (const L of layers) {
-      ctx.fillStyle = L.col;
-      ctx.beginPath();
-      ctx.moveTo(0, VIEW_H);
-      for (let sx = 0; sx <= VIEW_W; sx += 3) {
+      for (let sx = 0; sx < VIEW_W; sx++) {
         const wx = sx + this.camX * L.par;
-        const h = L.base + Math.sin(wx * L.f) * L.amp + Math.cos(wx * L.f * 1.9) * (L.amp * 0.5);
-        ctx.lineTo(sx, Math.round(h));
+        const h = Math.round(L.base + Math.sin(wx * L.f) * L.amp + Math.cos(wx * L.f * 1.9) * (L.amp * 0.5));
+        ctx.fillStyle = L.col;
+        ctx.fillRect(sx, h, 1, VIEW_H - h);
+        if (L.rim) {
+          ctx.fillStyle = L.rim;
+          ctx.fillRect(sx, h, 1, 1);
+        }
       }
-      ctx.lineTo(VIEW_W, VIEW_H);
-      ctx.closePath();
-      ctx.fill();
+    }
+
+    if (!surface) {
+      // hanging stalactite silhouettes along the ceiling for depth
+      ctx.fillStyle = th.bgDark;
+      for (let sx = 0; sx < VIEW_W; sx++) {
+        const wx = sx + this.camX * 0.22;
+        const spike = Math.pow(Math.abs(Math.sin(wx * 0.11)), 4) * 16 + Math.abs(Math.sin(wx * 0.037)) * 6;
+        ctx.fillRect(sx, 0, 1, Math.round(4 + spike));
+      }
     }
   }
 
@@ -3299,22 +3413,10 @@ export class Game {
     ctx.fillStyle = base;
     ctx.fillRect(x, y, TILE, TILE);
 
-    if (!this.isOpaqueTile(tx, ty - 1)) {
-      ctx.fillStyle = light;
-      ctx.fillRect(x, y, TILE, 1);
-    }
-    if (!this.isOpaqueTile(tx, ty + 1)) {
-      ctx.fillStyle = dark;
-      ctx.fillRect(x, y + TILE - 1, TILE, 1);
-    }
-    if (!this.isOpaqueTile(tx - 1, ty)) {
-      ctx.fillStyle = light;
-      ctx.fillRect(x, y, 1, TILE);
-    }
-    if (!this.isOpaqueTile(tx + 1, ty)) {
-      ctx.fillStyle = dark;
-      ctx.fillRect(x + TILE - 1, y, 1, TILE);
-    }
+    const topOpen = !this.isOpaqueTile(tx, ty - 1);
+    const botOpen = !this.isOpaqueTile(tx, ty + 1);
+    const leftOpen = !this.isOpaqueTile(tx - 1, ty);
+    const rightOpen = !this.isOpaqueTile(tx + 1, ty);
 
     if (brickMode) {
       ctx.fillStyle = dark;
@@ -3322,13 +3424,117 @@ export class Game {
       const off = (ty & 1) * 4;
       ctx.fillRect(x + ((2 + off) & 7), y, 1, 3);
       ctx.fillRect(x + ((6 + off) & 7), y + 4, 1, 4);
+      // bevel highlight under each mortar line
+      ctx.fillStyle = light;
+      ctx.globalAlpha = 0.45;
+      ctx.fillRect(x, y + 4, ((3 + off) & 7) || TILE, 1);
+      ctx.fillRect(x + 4 - off, y + 1, 2, 1);
+      ctx.globalAlpha = 1;
     } else {
       const h1 = hash(tx, ty);
       const h2 = hash(ty + 7, tx + 3);
+      const h3 = hash(tx * 5 + 1, ty * 3 + 9);
+      // strata: faint horizontal veins
+      if (h3 > 0.55) {
+        ctx.fillStyle = dark;
+        ctx.globalAlpha = 0.55;
+        const sx = Math.floor(h1 * 3);
+        ctx.fillRect(x + sx, y + 4 + Math.floor(h2 * 2), 3 + Math.floor(h3 * 3), 1);
+        ctx.globalAlpha = 1;
+      }
+      // speckles
       ctx.fillStyle = light;
       ctx.fillRect(x + Math.floor(h1 * 5) + 1, y + 2 + Math.floor(h2 * 3), 1, 1);
+      if (h2 > 0.4) ctx.fillRect(x + Math.floor(h3 * 6) + 1, y + 5 + Math.floor(h1 * 2), 1, 1);
       ctx.fillStyle = dark;
       ctx.fillRect(x + Math.floor(h2 * 5) + 1, y + 3 + Math.floor(h1 * 3), 2, 1);
+      if (h1 > 0.5) ctx.fillRect(x + Math.floor(h2 * 6), y + 1 + Math.floor(h3 * 2), 1, 1);
+      // embedded pebble
+      if (h3 > 0.84) {
+        const px = x + 2 + Math.floor(h1 * 3);
+        const py = y + 3 + Math.floor(h2 * 2);
+        ctx.fillStyle = dark;
+        ctx.fillRect(px, py + 2, 3, 1);
+        ctx.fillStyle = light;
+        ctx.fillRect(px, py, 3, 2);
+        ctx.fillStyle = base;
+        ctx.fillRect(px + 2, py + 1, 1, 1);
+      }
+      // hairline crack
+      if (h1 > 0.9) {
+        ctx.fillStyle = dark;
+        const cx0 = x + 2 + Math.floor(h2 * 3);
+        ctx.fillRect(cx0, y + 1, 1, 2);
+        ctx.fillRect(cx0 + 1, y + 3, 1, 1);
+        ctx.fillRect(cx0, y + 4, 1, 2);
+        ctx.fillRect(cx0 - 1, y + 6, 1, 1);
+      }
+    }
+
+    // exposed edges: bright top lip with softer second row, shaded bottom & sides
+    if (topOpen) {
+      ctx.fillStyle = light;
+      ctx.fillRect(x, y, TILE, 1);
+      ctx.globalAlpha = 0.35;
+      ctx.fillRect(x, y + 1, TILE, 1);
+      ctx.globalAlpha = 1;
+    }
+    if (botOpen) {
+      ctx.fillStyle = dark;
+      ctx.fillRect(x, y + TILE - 1, TILE, 1);
+      ctx.globalAlpha = 0.4;
+      ctx.fillRect(x, y + TILE - 2, TILE, 1);
+      ctx.globalAlpha = 1;
+    }
+    if (leftOpen) {
+      ctx.fillStyle = light;
+      ctx.fillRect(x, y, 1, TILE);
+    }
+    if (rightOpen) {
+      ctx.fillStyle = dark;
+      ctx.fillRect(x + TILE - 1, y, 1, TILE);
+    }
+    // rounded corners where two exposed edges meet
+    if (topOpen && leftOpen) {
+      ctx.fillStyle = shade(light, 0.3);
+      ctx.fillRect(x, y, 1, 1);
+    }
+    if (botOpen && rightOpen) {
+      ctx.fillStyle = shade(dark, -0.4);
+      ctx.fillRect(x + TILE - 1, y + TILE - 1, 1, 1);
+    }
+
+    // surface cover: turf at camp, moss in the Mosstone Caverns, scorched cracks in obsidian
+    if (!brickMode) {
+      const th = this.floor.theme;
+      const openSky = this.floor.depth === 0 && (this.backwall[ty - 1]?.[tx] ?? '.') === '.';
+      if (topOpen && (openSky || th.id === 'moss')) {
+        const grassHi = openSky ? '#5fbf6a' : '#4fb86a';
+        const grassLo = openSky ? '#3a8a4a' : '#2f7a48';
+        for (let c = 0; c < TILE; c++) {
+          const hh = hash(tx * 8 + c, ty);
+          ctx.fillStyle = grassHi;
+          ctx.fillRect(x + c, y, 1, 1);
+          ctx.fillStyle = grassLo;
+          ctx.fillRect(x + c, y + 1, 1, hh > 0.35 ? 1 : 0);
+          if (hh > 0.7) ctx.fillRect(x + c, y + 2, 1, 1);
+          if (hh > 0.93) ctx.fillRect(x + c, y + 3, 1, 1);
+        }
+      } else if (botOpen && th.id === 'moss') {
+        ctx.fillStyle = '#2f7a48';
+        for (let c = 0; c < TILE; c++) {
+          const hh = hash(tx * 8 + c, ty + 50);
+          if (hh > 0.6) ctx.fillRect(x + c, y + TILE - 1, 1, hh > 0.85 ? 3 : 2);
+        }
+      }
+      if (th.id === 'obsidian' && hash(tx + 31, ty + 17) > 0.93) {
+        ctx.fillStyle = '#ff6a1f';
+        ctx.fillRect(x + 2, y + 2, 1, 1);
+        ctx.fillRect(x + 3, y + 3, 1, 1);
+        ctx.fillRect(x + 3, y + 4, 1, 2);
+        ctx.fillStyle = '#ffd24c';
+        ctx.fillRect(x + 3, y + 4, 1, 1);
+      }
     }
   }
 
@@ -3357,6 +3563,14 @@ export class Game {
       ctx.fillStyle = info.shine;
       ctx.fillRect(x + 2, y + 2, 1, 1);
       ctx.fillRect(x + 5, y + 4, 1, 1);
+      if (((this.frame >> 3) + tx * 5 + ty * 3) % 14 === 0) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(x + 2, y + 2, 1, 1);
+        ctx.globalAlpha = 0.5;
+        ctx.fillRect(x + 1, y + 2, 3, 1);
+        ctx.fillRect(x + 2, y + 1, 1, 3);
+        ctx.globalAlpha = 1;
+      }
       if (this.oreDamage.has(key)) {
         ctx.fillStyle = '#120d1a';
         ctx.fillRect(x + 3, y + 1, 1, 5);
@@ -3421,7 +3635,7 @@ export class Game {
       }
       case 't': {
         const fl = ((this.frame + tx * 5) >> 3) & 1;
-        drawRows(ctx, fl ? TORCH_A : TORCH_B, TORCH_PAL, x + 2, y + 1);
+        drawSprite(ctx, fl ? TORCH_A : TORCH_B, TORCH_PAL, x + 2, y + 1);
         break;
       }
       case 'm': {
@@ -3434,36 +3648,31 @@ export class Game {
         break;
       }
       case 'F': {
-        // Campfire
-        ctx.fillStyle = '#5c361e';
-        ctx.fillRect(x, y + 6, 8, 2);
-        const f = (this.frame >> 2) % 3;
-        ctx.fillStyle = '#ff6e24';
-        ctx.fillRect(x + 1, y + 3, 6, 3);
-        ctx.fillStyle = '#ffd24c';
-        ctx.fillRect(x + 2, y + 1 + (f === 0 ? 1 : 0), 4, 4);
-        ctx.fillStyle = '#fffbe0';
-        ctx.fillRect(x + 3, y + 4, 2, 2);
+        // Campfire: crossed logs, three-frame flame, rising sparks
+        const f = ((this.frame >> 2) + tx) % 3;
+        drawSprite(ctx, f === 0 ? FIRE_A : f === 1 ? FIRE_B : FIRE_C, FIRE_PAL, x, y);
+        const sp = (this.frame + tx * 13) % 48;
+        if (sp < 30) {
+          ctx.fillStyle = sp < 14 ? '#ffd24c' : '#ff8533';
+          ctx.globalAlpha = 1 - sp / 30;
+          ctx.fillRect(x + 3 + ((sp >> 3) % 3), y - 2 - (sp >> 1), 1, 1);
+          ctx.globalAlpha = 1;
+        }
         break;
       }
       case 'A': {
-        // Forge Anvil
-        ctx.fillStyle = '#404659';
-        ctx.fillRect(x + 1, y + 5, 6, 3);
-        ctx.fillStyle = '#8b97b5';
-        ctx.fillRect(x - 1, y + 2, 10, 3);
-        ctx.fillStyle = '#dce6ff';
-        ctx.fillRect(x, y + 2, 7, 1);
+        // Forge Anvil with a faint ember glow on the face
+        drawSprite(ctx, ANVIL_ROWS, ANVIL_PAL, x - 1, y + 1);
+        if (((this.frame >> 4) & 3) === 0) {
+          ctx.fillStyle = '#ff9a3c';
+          ctx.fillRect(x + 2, y, 3, 1);
+        }
         break;
       }
       case 'K': {
-        // Skill Obelisk
-        ctx.fillStyle = '#2d2442';
-        ctx.fillRect(x + 1, y - 6, 6, 14);
-        ctx.fillStyle = '#524078';
-        ctx.fillRect(x + 2, y - 5, 4, 12);
-        ctx.fillStyle = '#cf6eff';
-        ctx.fillRect(x + 3, y - 3, 2, 6);
+        // Skill Obelisk: runes breathe between two violets
+        const pulse = Math.sin(this.frame * 0.08) > 0;
+        drawSprite(ctx, OBELISK_ROWS, { ...OBELISK_PAL, G: pulse ? '#cf6eff' : '#f0b4ff' }, x, y - 7);
         break;
       }
       case 'C': {
@@ -3514,10 +3723,30 @@ export class Game {
     }
   }
 
+  /** Y of the first solid tile top below (x, y), searching up to maxDrop pixels. */
+  private groundBelow(x: number, y: number, maxDrop = 28): number | null {
+    const tx = Math.floor(x / TILE);
+    const start = Math.floor(y / TILE);
+    const end = Math.floor((y + maxDrop) / TILE);
+    for (let ty = start; ty <= end; ty++) {
+      const ch = this.tileAt(tx, ty);
+      if (this.isOpaqueTile(tx, ty) || ch === '=' || ch === 'B' || ch === 'b') return ty * TILE;
+    }
+    return null;
+  }
+
+  private drawShadowUnder(ctx: CanvasRenderingContext2D, cx: number, bottomY: number, w: number) {
+    const g = this.groundBelow(cx, bottomY - 1);
+    if (g === null) return;
+    const gap = g - bottomY;
+    if (gap > 22) return;
+    drawBlobShadow(ctx, cx, g, w * (1 - Math.max(0, gap) / 40), 0.5 * (1 - Math.max(0, gap) / 26));
+  }
+
   private drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy) {
     const rx = Math.round(e.x) + (e.windup > 0 ? this.frame & 1 : 0);
     const ry = Math.round(e.y);
-    const flash = e.hurtFlash > 0;
+    const white = e.hurtFlash > 0;
     const flip = e.dir < 0;
 
     let eliteTint: string | null =
@@ -3532,12 +3761,13 @@ export class Game {
               : null;
     // Attack telegraph: the monster flashes red and trembles before it strikes.
     if (e.windup > 0 && (this.frame & 2) === 0) eliteTint = '#ff4d6a';
+    // Elites get a coloured outline so they read instantly in the dark.
+    const ol = e.windup > 0 ? '#5a0f22' : e.elite ? shade(eliteTint ?? '#ff4d6a', -0.65) : undefined;
 
-    if (flash) {
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(rx, ry, e.w, e.h);
-      return;
-    }
+    if (e.kind !== 'bat') this.drawShadowUnder(ctx, e.x + e.w / 2, e.y + e.h, e.isBoss ? 22 : e.w + 2);
+
+    const draw = (rows: string[], pal: Palette, x: number, y: number, squash = 0, scale = 1) =>
+      drawSprite(ctx, rows, pal, x, y, { flip, white, squash, scale, outline: ol });
 
     switch (e.kind) {
       case 'slime': {
@@ -3548,7 +3778,10 @@ export class Game {
           W: '#ffffff',
           E: '#141824',
         };
-        drawRows(ctx, Math.abs(e.vy) > 0.4 ? SLIME_JUMP : SLIME_IDLE, pal, rx, ry, flip);
+        const airborne = Math.abs(e.vy) > 0.4;
+        // gelatinous idle wobble
+        const wob = !airborne && ((e.t + e.id * 7) >> 4) % 4 === 3 ? 1 : 0;
+        draw(airborne ? SLIME_JUMP : SLIME_IDLE, pal, rx, ry, airborne ? -(Math.abs(e.vy) > 1.6 ? 1 : 0) : wob);
         break;
       }
       case 'bat': {
@@ -3559,7 +3792,7 @@ export class Game {
           E: '#ffffff',
         };
         const rows = !e.alerted ? BAT_HANG : (e.t >> 2) & 1 ? BAT_UP : BAT_DOWN;
-        drawRows(ctx, rows, pal, rx, ry, flip);
+        draw(rows, pal, rx, ry);
         break;
       }
       case 'spider': {
@@ -3568,7 +3801,7 @@ export class Game {
           L: '#211e2e',
           R: '#ff3b5c',
         };
-        drawRows(ctx, (e.t >> 2) & 1 ? SPIDER_A : SPIDER_B, pal, rx, ry, flip);
+        draw((e.t >> 2) & 1 ? SPIDER_A : SPIDER_B, pal, rx, ry);
         break;
       }
       case 'skeleton': {
@@ -3579,7 +3812,7 @@ export class Game {
           C: '#b8c7e0',
           c: '#8293b0',
         };
-        drawRows(ctx, (e.t >> 3) & 1 ? SKEL_A : SKEL_B, pal, rx, ry - 1, flip);
+        draw((e.t >> 3) & 1 ? SKEL_A : SKEL_B, pal, rx, ry - 1);
         break;
       }
       case 'necro': {
@@ -3592,7 +3825,7 @@ export class Game {
           S: '#7a5230',
           g: '#5c3c22',
         };
-        drawRows(ctx, (e.t >> 4) & 1 ? NECRO_A : NECRO_B, pal, rx, ry - 1, flip);
+        draw((e.t >> 4) & 1 ? NECRO_A : NECRO_B, pal, rx, ry - 1);
         break;
       }
       case 'golem': {
@@ -3602,17 +3835,15 @@ export class Game {
           E: '#ff3b5c',
           Y: '#ffbe3d',
         };
-        if (e.isBoss) {
-          drawRows(ctx, GOLEM_ROWS, pal, rx - 3, ry - 5, flip, 2);
-        } else {
-          drawRows(ctx, GOLEM_ROWS, pal, rx, ry, flip, 1);
-        }
+        if (e.isBoss) draw(GOLEM_ROWS, pal, rx - 3, ry - 5, 0, 2);
+        else draw(GOLEM_ROWS, pal, rx, ry);
         break;
       }
     }
 
     if (e.elite || e.isBoss) {
-      drawRows(ctx, CROWN_ROWS, CROWN_PAL, Math.round(e.x + e.w / 2 - 3), ry - 5);
+      const bob = Math.round(Math.sin((this.frame + e.id * 9) * 0.12));
+      drawSprite(ctx, CROWN_ROWS, CROWN_PAL, Math.round(e.x + e.w / 2 - 3), ry - 6 + bob);
     }
   }
 
@@ -3630,18 +3861,25 @@ export class Game {
     if (p.state === 'dash') {
       const ghost: Palette = {
         H: '#ffb85c',
+        h: '#ffd9a0',
         L: '#fff3b0',
         S: '#ffd9bf',
         E: '#ffb85c',
         C: '#ffb85c',
+        c: '#ff9a3c',
         B: '#ff8533',
+        b: '#ff8533',
         G: '#ff8533',
         D: '#ff8533',
         W: '#ffe9c4',
       };
       p.trail.forEach((t, i) => {
         ctx.globalAlpha = ((i + 1) / (p.trail.length + 1)) * 0.4;
-        drawRowsFx(ctx, PLAYER_POSES.dash, ghost, Math.round(t.x) - 1, Math.round(t.y), t.fx < 0, -1);
+        drawSprite(ctx, PLAYER_POSES.dash, ghost, Math.round(t.x) - 1, Math.round(t.y), {
+          flip: t.fx < 0,
+          squash: -1,
+          outline: null,
+        });
       });
       ctx.globalAlpha = 1;
     }
@@ -3691,25 +3929,43 @@ export class Game {
     }
 
     const bob = !p.moving && p.onGround && p.atkAnim <= 0 && p.state !== 'dash' && Math.sin(this.frame * 0.05) > 0.55 ? 1 : 0;
+
+    this.drawShadowUnder(ctx, p.x + p.w / 2, p.y + p.h, 9);
+
     // squash > 0 compresses (landing), squash < 0 stretches (jumping) — feet stay planted
-    drawRowsFx(ctx, pose, pal, Math.round(p.x) - 1 + dx, Math.round(p.y) + bob, flip, p.squash);
+    drawSprite(ctx, pose, pal, Math.round(p.x) - 1 + dx, Math.round(p.y) + bob, {
+      flip,
+      squash: p.squash,
+      outline: this.hurtFlash > 4 ? '#7a1028' : OUTLINE,
+    });
   }
 
   private drawDrop(ctx: CanvasRenderingContext2D, d: WorldDrop) {
     const x = Math.round(d.x);
-    const y = Math.round(d.y + Math.sin((this.frame + d.age) * 0.1) * 0.8);
+    const bobAmt = Math.sin((this.frame + d.age) * 0.1) * 0.8;
+    const y = Math.round(d.y + bobAmt);
+    const groundY = this.groundBelow(d.x + 2, d.y + 3, 14);
+    if (groundY !== null && (d.kind === 'item' || d.kind === 'coin' || d.kind === 'flask' || d.kind === 'torch')) {
+      drawBlobShadow(ctx, d.x + 2.5, groundY, 5 - bobAmt, 0.4);
+    }
     if (d.kind === 'coin') {
-      drawRows(ctx, COIN_ROWS, { G: '#d99116', Y: '#ffe366' }, x, y + 1);
+      // spinning coin: wide -> narrow -> wide
+      const ph = ((this.frame + d.age) >> 3) % 4;
+      const rows = ph === 1 || ph === 3 ? ['.G.', 'GYG', 'GYG', '.G.'] : COIN_ROWS;
+      drawSprite(ctx, rows, { G: '#d99116', Y: '#ffe366' }, ph === 1 || ph === 3 ? x + 0.5 : x, y + 1);
+      if (ph === 0 && ((this.frame + d.age) & 7) < 2) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(x + 1, y + 1, 1, 1);
+      }
     } else if (d.kind === 'ore' && d.mat) {
       const info = MATERIAL_INFO[d.mat];
+      drawSprite(ctx, ['.AA.', 'ABBA', 'ABBA', '.AA.'], { A: info.color, B: info.shine }, x, y + 1);
       ctx.fillStyle = info.color;
-      ctx.fillRect(x, y + 1, 4, 4);
-      ctx.fillStyle = info.shine;
-      ctx.fillRect(x + 1, y + 1, 2, 1);
+      ctx.fillRect(x + 1, y + 2, 2, 2);
     } else if (d.kind === 'torch') {
-      drawRows(ctx, TORCH_A, TORCH_PAL, x, y - 1);
+      drawSprite(ctx, TORCH_A, TORCH_PAL, x, y - 1);
     } else if (d.kind === 'flask') {
-      drawRows(ctx, FLASK_ROWS, { W: '#dce6ff', R: '#ff4d6a' }, x, y);
+      drawSprite(ctx, FLASK_ROWS, { W: '#dce6ff', R: '#ff4d6a' }, x, y);
     } else if (d.kind === 'item' && d.item) {
       const rInfo = RARITY_INFO[d.item.rarity];
       const pal: Palette = { S: rInfo.color, G: '#ffd23f', Y: '#ffffff', W: '#fffbe0', H: '#7a4b2a' };
@@ -3723,7 +3979,12 @@ export class Game {
               : d.item.slot === 'lantern'
                 ? ICON_LANTERN
                 : ICON_RELIC;
-      drawRows(ctx, rows, pal, x - 1, y - 1);
+      drawSprite(ctx, rows, pal, x - 1, y - 1, { outline: shade(rInfo.color, -0.7) });
+      // sparkle glint that sweeps over rarer loot
+      if (d.item.rarity !== 'common' && ((this.frame + d.age) % 70) < 4) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(x + ((this.frame + d.age) % 4), y - 1, 1, 1);
+      }
     }
   }
 
@@ -3967,13 +4228,14 @@ export class Game {
           : c.tier === 'dungeon'
             ? { ...CHEST_PAL, w: '#524078', G: '#ffd23f' }
             : CHEST_PAL;
-      drawRows(ctx, c.opened ? CHEST_OPEN : CHEST_CLOSED, pal, c.tx * TILE - 1, c.ty * TILE + 1);
+      drawBlobShadow(ctx, c.tx * TILE + 4, c.ty * TILE + 8, 11, 0.5);
+      drawSprite(ctx, c.opened ? CHEST_OPEN : CHEST_CLOSED, pal, c.tx * TILE - 1, c.ty * TILE + 1);
     }
 
     // 4. Thrown Torches
     for (const t of this.torches) {
       const fl = ((this.frame + Math.floor(t.seed)) >> 2) & 1;
-      drawRows(ctx, fl ? TORCH_A : TORCH_B, TORCH_PAL, Math.round(t.x) - 1, Math.round(t.y) - 2);
+      drawSprite(ctx, fl ? TORCH_A : TORCH_B, TORCH_PAL, Math.round(t.x) - 1, Math.round(t.y) - 2);
     }
 
     // 5. Loot Drops
