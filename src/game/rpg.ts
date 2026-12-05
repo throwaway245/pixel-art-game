@@ -1,4 +1,5 @@
 import { MATERIAL_INFO, RARITY_INFO, type MaterialId, type Rarity } from './constants';
+import { rollContracts, type Contract } from './contracts';
 
 export type EquipSlot = 'weapon' | 'helm' | 'armor' | 'lantern' | 'relic';
 
@@ -9,6 +10,14 @@ export const EQUIP_SLOTS: { slot: EquipSlot; label: string; short: string }[] = 
   { slot: 'lantern', label: 'Lantern', short: 'LNT' },
   { slot: 'relic', label: 'Relic', short: 'RLC' },
 ];
+
+export const SLOT_ICON: Record<EquipSlot, string> = {
+  weapon: 'sword',
+  helm: 'helm',
+  armor: 'armor',
+  lantern: 'lantern',
+  relic: 'relic',
+};
 
 export interface ItemStats {
   atk?: number;
@@ -39,226 +48,436 @@ export interface LootItem {
   locked?: boolean;
 }
 
-export type SkillBranch = 'slayer' | 'luminary' | 'prospector';
+// ---------------------------------------------------------------------------
+// Skill Tree — a single rooted graph laid out in tree space (1000 x 760 units)
+// ---------------------------------------------------------------------------
+
+export type SkillBranch = 'core' | 'slayer' | 'luminary' | 'prospector';
+
+export const BRANCH_INFO: Record<
+  SkillBranch,
+  { title: string; subtitle: string; color: string; dark: string; glow: string }
+> = {
+  core: { title: 'DELVER', subtitle: 'The heart of every delve', color: '#ffe066', dark: '#5a4a1c', glow: 'rgba(255,224,102,0.22)' },
+  slayer: { title: 'SLAYER', subtitle: 'Melee fury, crits & momentum', color: '#ff5970', dark: '#5a1826', glow: 'rgba(255,89,112,0.20)' },
+  luminary: { title: 'LUMINARY', subtitle: 'Lantern light & wildfire torches', color: '#ffb84d', dark: '#5a3a12', glow: 'rgba(255,184,77,0.20)' },
+  prospector: { title: 'PROSPECTOR', subtitle: 'Mining, vigor & greed', color: '#5ce68a', dark: '#144a28', glow: 'rgba(92,230,138,0.18)' },
+};
 
 export interface SkillNode {
   id: string;
   branch: SkillBranch;
   name: string;
-  row: number; // 0..3
-  col: number; // -1, 0, 1
+  x: number;
+  y: number;
+  tier: number;
   maxRank: number;
-  req?: string;
+  /** Parent nodes; `reqCount` of them must be allocated for this node to unlock. */
+  reqs: string[];
+  reqCount: number;
   keystone?: boolean;
   icon: string;
   desc: (rank: number) => string;
 }
 
+export const TREE_W = 1000;
+export const TREE_H = 760;
+export const ROOT_ID = 'heart';
+
 export const SKILL_NODES: SkillNode[] = [
-  // ================= SLAYER (Crimson) =================
+  {
+    id: 'heart',
+    branch: 'core',
+    name: "Delver's Heart",
+    x: 500,
+    y: 700,
+    tier: 0,
+    maxRank: 1,
+    reqs: [],
+    reqCount: 0,
+    keystone: true,
+    icon: 'heart',
+    desc: () => 'The root of every path. Grants +5 Max HP per hero level.',
+  },
+
+  // ============================ SLAYER ============================
   {
     id: 's_edge',
     branch: 'slayer',
     name: 'Keen Edge',
-    row: 0,
-    col: 0,
+    x: 230,
+    y: 590,
+    tier: 1,
     maxRank: 5,
-    icon: '⚔',
-    desc: (r) => `+${r * 4} ATK & +${r * 10}% Melee Damage`,
+    reqs: ['heart'],
+    reqCount: 1,
+    icon: 'sword',
+    desc: (r) => `+${r * 4} ATK & +${r * 10}% melee damage`,
   },
   {
     id: 's_haste',
     branch: 'slayer',
     name: 'Quicksteel',
-    row: 1,
-    col: -1,
+    x: 130,
+    y: 480,
+    tier: 2,
     maxRank: 5,
-    req: 's_edge',
-    icon: '⚡',
-    desc: (r) => `+${r * 10}% Attack Speed & wider slash`,
+    reqs: ['s_edge'],
+    reqCount: 1,
+    icon: 'bolt',
+    desc: (r) => `+${r * 10}% attack speed & +${r}px slash reach`,
   },
   {
     id: 's_crit',
     branch: 'slayer',
     name: 'Lethal Precision',
-    row: 1,
-    col: 1,
+    x: 330,
+    y: 480,
+    tier: 2,
     maxRank: 5,
-    req: 's_edge',
-    icon: '✦',
-    desc: (r) => `+${r * 5}% Crit Chance & +${r * 20}% Crit DMG`,
+    reqs: ['s_edge'],
+    reqCount: 1,
+    icon: 'crit',
+    desc: (r) => `+${r * 5}% crit chance & +${r * 20}% crit damage`,
   },
   {
     id: 's_leech',
     branch: 'slayer',
     name: 'Bloodthirst',
-    row: 2,
-    col: -1,
+    x: 80,
+    y: 370,
+    tier: 3,
     maxRank: 3,
-    req: 's_haste',
-    icon: '♥',
-    desc: (r) => `Heal ${r * 3} HP on kill & +${r * 3}% Lifesteal`,
+    reqs: ['s_haste'],
+    reqCount: 1,
+    icon: 'drop',
+    desc: (r) => `Heal ${r * 3} HP on kill & +${r * 3}% lifesteal`,
   },
   {
     id: 's_dash',
     branch: 'slayer',
     name: 'Bladed Dash',
-    row: 2,
-    col: 1,
+    x: 190,
+    y: 370,
+    tier: 3,
     maxRank: 3,
-    req: 's_crit',
-    icon: '»',
+    reqs: ['s_haste'],
+    reqCount: 1,
+    icon: 'dash',
     desc: (r) => `Dashing through foes deals ${60 + r * 45}% ATK`,
+  },
+  {
+    id: 's_exec',
+    branch: 'slayer',
+    name: 'Executioner',
+    x: 320,
+    y: 370,
+    tier: 3,
+    maxRank: 3,
+    reqs: ['s_crit'],
+    reqCount: 1,
+    icon: 'axe',
+    desc: (r) => `+${r * 25}% damage to enemies below 40% HP`,
+  },
+  {
+    id: 's_reaper',
+    branch: 'slayer',
+    name: 'Blood Rush',
+    x: 90,
+    y: 255,
+    tier: 4,
+    maxRank: 2,
+    reqs: ['s_leech', 's_dash'],
+    reqCount: 1,
+    icon: 'wing',
+    desc: (r) => `Kills restore a dash charge & grant +${r * 15}% speed for 3s`,
+  },
+  {
+    id: 's_berserk',
+    branch: 'slayer',
+    name: 'Battle Trance',
+    x: 320,
+    y: 255,
+    tier: 4,
+    maxRank: 3,
+    reqs: ['s_exec'],
+    reqCount: 1,
+    icon: 'rage',
+    desc: (r) => `Up to +${r * 30}% ATK as your health drops`,
   },
   {
     id: 's_wave',
     branch: 'slayer',
     name: 'Crescent Wave',
-    row: 3,
-    col: 0,
+    x: 205,
+    y: 140,
+    tier: 5,
     maxRank: 1,
-    req: 's_crit',
+    reqs: ['s_reaper', 's_berserk'],
+    reqCount: 2,
     keystone: true,
-    icon: '☾',
-    desc: () => `KEYSTONE: Every 3rd slash fires a piercing light-wave projectile!`,
+    icon: 'wave',
+    desc: () => 'KEYSTONE — Every 3rd slash launches a piercing crescent wave',
   },
 
-  // ================= LUMINARY (Amber) =================
+  // ============================ LUMINARY ============================
   {
     id: 'l_core',
     branch: 'luminary',
     name: 'Radiant Core',
-    row: 0,
-    col: 0,
+    x: 500,
+    y: 590,
+    tier: 1,
     maxRank: 5,
-    icon: '☀',
-    desc: (r) => `+${r * 9}px Player Light Radius & brighter glow`,
+    reqs: ['heart'],
+    reqCount: 1,
+    icon: 'sun',
+    desc: (r) => `+${r * 9}px lantern radius & brighter glow`,
   },
   {
     id: 'l_pack',
     branch: 'luminary',
     name: 'Torch Bandolier',
-    row: 1,
-    col: -1,
+    x: 420,
+    y: 480,
+    tier: 2,
     maxRank: 5,
-    req: 'l_core',
-    icon: '🕯',
-    desc: (r) => `+${r * 5} Max Torches & craft 1 free Torch / ${Math.max(5, 16 - r * 2)}s`,
+    reqs: ['l_core'],
+    reqCount: 1,
+    icon: 'torches',
+    desc: (r) => `+${r * 5} max torches & craft 1 free torch / ${Math.max(5, 16 - r * 2)}s`,
   },
   {
     id: 'l_pyro',
     branch: 'luminary',
     name: 'Wildfire Pitch',
-    row: 1,
-    col: 1,
+    x: 580,
+    y: 480,
+    tier: 2,
     maxRank: 4,
-    req: 'l_core',
-    icon: '🔥',
+    reqs: ['l_core'],
+    reqCount: 1,
+    icon: 'flame',
     desc: (r) => `Torches burn nearby foes (${r * 7} DPS) & +${r * 10}px torch radius`,
   },
   {
     id: 'l_warmth',
     branch: 'luminary',
     name: 'Hearth Sanctuary',
-    row: 2,
-    col: -1,
+    x: 390,
+    y: 370,
+    tier: 3,
     maxRank: 3,
-    req: 'l_pack',
-    icon: '✚',
-    desc: (r) => `Near lit torches: +${(r * 2.5).toFixed(1)} HP/s regen & +${r * 3} DEF`,
+    reqs: ['l_pack'],
+    reqCount: 1,
+    icon: 'hearth',
+    desc: (r) => `Near lit torches: +${(r * 2.5).toFixed(1)} HP/s & +${r * 3} DEF`,
   },
   {
     id: 'l_airdash',
     branch: 'luminary',
     name: 'Zephyr Step',
-    row: 2,
-    col: 1,
-    maxRank: 1,
-    req: 'l_pyro',
-    icon: '◈',
-    desc: () => `+1 Extra Mid-Air Dash charge before landing!`,
+    x: 500,
+    y: 370,
+    tier: 3,
+    maxRank: 2,
+    reqs: ['l_pack', 'l_pyro'],
+    reqCount: 1,
+    icon: 'feather',
+    desc: (r) => `+${r} mid-air dash charge${r > 1 ? 's' : ''}`,
+  },
+  {
+    id: 'l_fuse',
+    branch: 'luminary',
+    name: 'Long Fuse',
+    x: 600,
+    y: 370,
+    tier: 3,
+    maxRank: 3,
+    reqs: ['l_pyro'],
+    reqCount: 1,
+    icon: 'hourglass',
+    desc: (r) => `Torches burn ${r * 25}% longer & fly ${r * 12}% faster`,
+  },
+  {
+    id: 'l_beacon',
+    branch: 'luminary',
+    name: 'Guiding Beacon',
+    x: 410,
+    y: 255,
+    tier: 4,
+    maxRank: 2,
+    reqs: ['l_warmth', 'l_airdash'],
+    reqCount: 1,
+    icon: 'beacon',
+    desc: (r) => `+${r * 18}px torch radius; torchlight reveals chests on the map`,
+  },
+  {
+    id: 'l_pyre',
+    branch: 'luminary',
+    name: 'Pyre',
+    x: 590,
+    y: 255,
+    tier: 4,
+    maxRank: 2,
+    reqs: ['l_fuse', 'l_airdash'],
+    reqCount: 1,
+    icon: 'burst',
+    desc: (r) => `Burning foes explode on death for ${r * 60}% ATK`,
   },
   {
     id: 'l_nova',
     branch: 'luminary',
     name: 'Sunburst Nova',
-    row: 3,
-    col: 0,
+    x: 500,
+    y: 140,
+    tier: 5,
     maxRank: 1,
-    req: 'l_pyro',
+    reqs: ['l_beacon', 'l_pyre'],
+    reqCount: 2,
     keystone: true,
-    icon: '✴',
-    desc: () => `KEYSTONE: Thrown torches erupt in a solar blast on impact, stunning & scorching foes!`,
+    icon: 'nova',
+    desc: () => 'KEYSTONE — Thrown torches erupt in a solar blast, stunning & scorching foes',
   },
 
-  // ================= PROSPECTOR (Emerald) =================
+  // ============================ PROSPECTOR ============================
   {
     id: 'p_vigor',
     branch: 'prospector',
     name: "Delver's Vigor",
-    row: 0,
-    col: 0,
+    x: 770,
+    y: 590,
+    tier: 1,
     maxRank: 5,
-    icon: '🛡',
-    desc: (r) => `+${r * 25} Max HP & +${r * 2} Defense`,
+    reqs: ['heart'],
+    reqCount: 1,
+    icon: 'shield',
+    desc: (r) => `+${r * 25} Max HP & +${r * 2} DEF`,
   },
   {
     id: 'p_mine',
     branch: 'prospector',
     name: 'Motherlode',
-    row: 1,
-    col: -1,
+    x: 690,
+    y: 480,
+    tier: 2,
     maxRank: 5,
-    req: 'p_vigor',
-    icon: '⛏',
-    desc: (r) => `+${r * 30}% Mining Power & +${r * 22}% Double Ore chance`,
+    reqs: ['p_vigor'],
+    reqCount: 1,
+    icon: 'pickaxe',
+    desc: (r) => `+${r * 30}% mining power & +${r * 22}% double ore`,
   },
   {
     id: 'p_magnet',
     branch: 'prospector',
     name: 'Lodestone Boots',
-    row: 1,
-    col: 1,
+    x: 850,
+    y: 480,
+    tier: 2,
     maxRank: 4,
-    req: 'p_vigor',
-    icon: '🧲',
-    desc: (r) => `+${r * 16}px Loot Magnet Radius & +${r * 6}% Move Speed`,
+    reqs: ['p_vigor'],
+    reqCount: 1,
+    icon: 'magnet',
+    desc: (r) => `+${r * 16}px loot magnet & +${r * 6}% move speed`,
   },
   {
     id: 'p_luck',
     branch: 'prospector',
     name: 'Fortune Seeker',
-    row: 2,
-    col: -1,
+    x: 670,
+    y: 370,
+    tier: 3,
     maxRank: 5,
-    req: 'p_mine',
-    icon: '🍀',
-    desc: (r) => `+${r * 20}% Loot Rarity Luck & +${r * 15}% Gold`,
+    reqs: ['p_mine'],
+    reqCount: 1,
+    icon: 'clover',
+    desc: (r) => `+${r * 20}% loot luck & +${r * 15}% gold`,
   },
   {
     id: 'p_scholar',
     branch: 'prospector',
     name: 'Deep Scholar',
-    row: 2,
-    col: 1,
+    x: 770,
+    y: 370,
+    tier: 3,
     maxRank: 4,
-    req: 'p_magnet',
-    icon: '★',
-    desc: (r) => `+${r * 16}% XP Gain & +${Math.floor(r / 2)} Max Healing Flask`,
+    reqs: ['p_mine', 'p_magnet'],
+    reqCount: 1,
+    icon: 'book',
+    desc: (r) => `+${r * 16}% XP & +${Math.floor(r / 2)} healing flask`,
+  },
+  {
+    id: 'p_guard',
+    branch: 'prospector',
+    name: 'Iron Hide',
+    x: 870,
+    y: 370,
+    tier: 3,
+    maxRank: 3,
+    reqs: ['p_magnet'],
+    reqCount: 1,
+    icon: 'armor',
+    desc: (r) => `+${r * 5} DEF; attackers take ${r * 20}% of their hit back`,
+  },
+  {
+    id: 'p_deep',
+    branch: 'prospector',
+    name: 'Deep Delver',
+    x: 690,
+    y: 255,
+    tier: 4,
+    maxRank: 3,
+    reqs: ['p_luck', 'p_scholar'],
+    reqCount: 1,
+    icon: 'down',
+    desc: (r) => `+${r * 10}% XP & gold, plus +${r}% per depth reached`,
+  },
+  {
+    id: 'p_prospect',
+    branch: 'prospector',
+    name: 'Vein Seeker',
+    x: 850,
+    y: 255,
+    tier: 4,
+    maxRank: 3,
+    reqs: ['p_guard', 'p_scholar'],
+    reqCount: 1,
+    icon: 'gem',
+    desc: (r) => `+${r * 25}% mining power & +${r * 10}% double ore`,
   },
   {
     id: 'p_midas',
     branch: 'prospector',
     name: 'Midas Jackpot',
-    row: 3,
-    col: 0,
+    x: 770,
+    y: 140,
+    tier: 5,
     maxRank: 1,
-    req: 'p_luck',
+    reqs: ['p_deep', 'p_prospect'],
+    reqCount: 2,
     keystone: true,
-    icon: '👑',
-    desc: () => `KEYSTONE: 25% chance on kill/chest for a Treasure Shower; Gold grants Haste!`,
+    icon: 'crown',
+    desc: () => 'KEYSTONE — 25% chance on kill or chest for a treasure shower; gold grants haste',
+  },
+
+  // ============================ CAPSTONE ============================
+  {
+    id: 'ascendant',
+    branch: 'core',
+    name: 'Ascendant Delver',
+    x: 500,
+    y: 30,
+    tier: 6,
+    maxRank: 1,
+    reqs: ['s_wave', 'l_nova', 'p_midas'],
+    reqCount: 2,
+    keystone: true,
+    icon: 'ascend',
+    desc: () => 'CAPSTONE — +20% ATK, +60 Max HP, +1 dash, +25% XP & gold',
   },
 ];
+
+export const SKILL_BY_ID: Record<string, SkillNode> = Object.fromEntries(SKILL_NODES.map((n) => [n.id, n]));
 
 export interface RpgState {
   level: number;
@@ -276,6 +495,13 @@ export interface RpgState {
   maxDepthReached: number;
   totalKills: number;
   totalOresMined: number;
+  contracts: Contract[];
+  contractsCompleted: number;
+  deaths: number;
+  floorsCleared: number;
+  torchesThrown: number;
+  chestsOpened: number;
+  playSeconds: number;
 }
 
 export interface DerivedStats {
@@ -307,9 +533,19 @@ export interface DerivedStats {
   lifestealPct: number;
   killHeal: number;
   maxFlasks: number;
+  slashReach: number;
+  execPct: number;
+  berserkPct: number;
+  thornsPct: number;
+  pyreMult: number;
+  torchLifeMult: number;
+  torchThrowMult: number;
+  rushSpeedPct: number;
+  rushDash: boolean;
+  beaconReveal: boolean;
 }
 
-const SAVE_KEY = 'emberdelve-arpg-v1';
+const SAVE_KEY = 'emberdelve-arpg-v2';
 
 export function xpForLevel(lvl: number): number {
   return Math.floor(45 * Math.pow(lvl, 1.38) + 20 * lvl);
@@ -527,6 +763,8 @@ export function effectiveStat(val: number | undefined, upgrade: number): number 
   return Math.round(val * (1 + upgrade * 0.16));
 }
 
+export const MAX_UPGRADE = 10;
+
 export function getUpgradeCost(item: LootItem): { gold: number; mat: MaterialId; matAmt: number } {
   const next = item.upgrade + 1;
   const gold = Math.round((25 + item.level * 12) * Math.pow(1.45, item.upgrade));
@@ -557,24 +795,28 @@ export function itemPowerScore(item: LootItem): number {
     effectiveStat(item.stats.luck, u) * 1.0 +
     effectiveStat(item.stats.mining, u) * 0.7 +
     effectiveStat(item.stats.lifesteal, u) * 4.0 +
-    effectiveStat(item.stats.torchBurn, u) * 1.8
+    effectiveStat(item.stats.torchBurn, u) * 1.8 +
+    effectiveStat(item.stats.xpBonus, u) * 0.8 +
+    effectiveStat(item.stats.moveSpd, u) * 1.2
   );
 }
 
 export function computeStats(rpg: RpgState): DerivedStats {
   const sk = (id: string) => rpg.skills[id] ?? 0;
+  const asc = sk('ascendant') > 0;
+  const lvl = rpg.level;
 
-  let maxHp = 85 + (rpg.level - 1) * 12 + sk('p_vigor') * 25;
-  let atk = 8 + (rpg.level - 1) * 2 + sk('s_edge') * 4;
+  let maxHp = 80 + (lvl - 1) * 12 + lvl * 5 + sk('p_vigor') * 25 + (asc ? 60 : 0);
+  let atk = 8 + (lvl - 1) * 2 + sk('s_edge') * 4;
   let atkSpdPct = sk('s_haste') * 10;
   let critChance = 6 + sk('s_crit') * 5;
   let critDmgPct = 160 + sk('s_crit') * 20;
-  let def = sk('p_vigor') * 2;
+  let def = sk('p_vigor') * 2 + sk('p_guard') * 5;
   let moveSpdPct = sk('p_magnet') * 6;
-  let lightRadius = 56 + sk('l_core') * 9;
+  let lightRadius = 62 + sk('l_core') * 9;
   let luckPct = sk('p_luck') * 20;
   let xpBonusPct = sk('p_scholar') * 16;
-  let miningPct = sk('p_mine') * 30;
+  let miningPct = sk('p_mine') * 30 + sk('p_prospect') * 25;
   let lifestealPct = sk('s_leech') * 3;
   let torchBurnDps = sk('l_pyro') * 7;
 
@@ -597,7 +839,8 @@ export function computeStats(rpg: RpgState): DerivedStats {
     torchBurnDps += effectiveStat(it.stats.torchBurn, u);
   }
 
-  atk = Math.round(atk * (1 + sk('s_edge') * 0.1));
+  atk = Math.round(atk * (1 + sk('s_edge') * 0.1) * (asc ? 1.2 : 1));
+  const deepMult = 1 + sk('p_deep') * (0.1 + 0.01 * Math.min(10, rpg.maxDepthReached));
   const packRank = sk('l_pack');
   const dashRank = sk('s_dash');
 
@@ -609,37 +852,115 @@ export function computeStats(rpg: RpgState): DerivedStats {
     critMult: critDmgPct / 100,
     def: Math.round(def),
     moveSpdMult: 1 + Math.min(0.55, moveSpdPct / 100),
-    playerLightRadius: Math.min(145, lightRadius),
-    torchLightRadius: 58 + sk('l_pyro') * 10,
+    playerLightRadius: Math.min(150, lightRadius),
+    torchLightRadius: 66 + sk('l_pyro') * 10 + sk('l_beacon') * 18,
     maxTorches: 12 + packRank * 5,
     torchRegenFrames: packRank > 0 ? Math.max(300, (16 - packRank * 2) * 60) : 0,
     torchBurnDps,
     hearthRegenPerSec: sk('l_warmth') * 2.5,
     hearthDefBonus: sk('l_warmth') * 3,
-    maxDashes: 1 + sk('l_airdash'),
+    maxDashes: 1 + sk('l_airdash') + (asc ? 1 : 0),
     dashDamageMult: dashRank > 0 ? (60 + dashRank * 45) / 100 : 0,
     crescentWave: sk('s_wave') > 0,
     sunburstNova: sk('l_nova') > 0,
     midasJackpot: sk('p_midas') > 0,
     luckPct,
-    goldMult: 1 + sk('p_luck') * 0.15,
-    xpMult: 1 + xpBonusPct / 100,
+    goldMult: (1 + sk('p_luck') * 0.15) * deepMult * (asc ? 1.25 : 1),
+    xpMult: (1 + xpBonusPct / 100) * deepMult * (asc ? 1.25 : 1),
     miningPower: 1 + miningPct / 100,
-    doubleOreChance: sk('p_mine') * 0.22,
+    doubleOreChance: Math.min(0.95, sk('p_mine') * 0.22 + sk('p_prospect') * 0.1),
     magnetRadius: 24 + sk('p_magnet') * 16,
     lifestealPct: Math.min(35, lifestealPct),
     killHeal: sk('s_leech') * 3,
     maxFlasks: 3 + Math.floor(sk('p_scholar') / 2),
+    slashReach: sk('s_haste'),
+    execPct: sk('s_exec') * 0.25,
+    berserkPct: sk('s_berserk') * 0.3,
+    thornsPct: sk('p_guard') * 0.2,
+    pyreMult: sk('l_pyre') * 0.6,
+    torchLifeMult: 1 + sk('l_fuse') * 0.25,
+    torchThrowMult: 1 + sk('l_fuse') * 0.12,
+    rushSpeedPct: sk('s_reaper') * 0.15,
+    rushDash: sk('s_reaper') > 0,
+    beaconReveal: sk('l_beacon') > 0,
   };
 }
 
-export function canUnlockSkill(rpg: RpgState, node: SkillNode): boolean {
+// ---------------------------------------------------------------------------
+// Skill allocation rules
+// ---------------------------------------------------------------------------
+
+function reqsMetWith(skills: Record<string, number>, node: SkillNode): boolean {
+  if (!node.reqs.length) return true;
+  let have = 0;
+  for (const id of node.reqs) if ((skills[id] ?? 0) > 0) have++;
+  return have >= node.reqCount;
+}
+
+export function reqsMet(rpg: RpgState, node: SkillNode): boolean {
+  return reqsMetWith(rpg.skills, node);
+}
+
+export function nodeRank(rpg: RpgState, id: string): number {
+  return rpg.skills[id] ?? 0;
+}
+
+export function canAllocate(rpg: RpgState, node: SkillNode): boolean {
+  if (node.id === ROOT_ID) return false;
   if (rpg.skillPoints <= 0) return false;
-  const cur = rpg.skills[node.id] ?? 0;
-  if (cur >= node.maxRank) return false;
-  if (node.req && (rpg.skills[node.req] ?? 0) <= 0) return false;
+  if (nodeRank(rpg, node.id) >= node.maxRank) return false;
+  return reqsMet(rpg, node);
+}
+
+/** True when a point can be taken back out of this node without orphaning other nodes. */
+export function canRefund(rpg: RpgState, node: SkillNode): boolean {
+  if (node.id === ROOT_ID) return false;
+  const cur = nodeRank(rpg, node.id);
+  if (cur <= 0) return false;
+  if (cur > 1) return true;
+  const next = { ...rpg.skills, [node.id]: 0 };
+  for (const other of SKILL_NODES) {
+    if (other.id === node.id) continue;
+    if ((next[other.id] ?? 0) > 0 && !reqsMetWith(next, other)) return false;
+  }
   return true;
 }
+
+export function spentSkillPoints(skills: Record<string, number>): number {
+  let n = 0;
+  for (const [id, rank] of Object.entries(skills)) if (id !== ROOT_ID) n += rank;
+  return n;
+}
+
+/** Shortest chain of edges from the root to a node — used to highlight the way there. */
+export function pathToNode(targetId: string): [string, string][] {
+  const prev = new Map<string, string>();
+  const queue = [ROOT_ID];
+  const seen = new Set([ROOT_ID]);
+  while (queue.length) {
+    const cur = queue.shift()!;
+    if (cur === targetId) break;
+    for (const n of SKILL_NODES) {
+      if (n.reqs.includes(cur) && !seen.has(n.id)) {
+        seen.add(n.id);
+        prev.set(n.id, cur);
+        queue.push(n.id);
+      }
+    }
+  }
+  const edges: [string, string][] = [];
+  let c = targetId;
+  while (prev.has(c)) {
+    const p = prev.get(c)!;
+    edges.push([p, c]);
+    c = p;
+  }
+  return edges.reverse();
+}
+
+// ---------------------------------------------------------------------------
+// Save / load
+// ---------------------------------------------------------------------------
 
 export function createInitialRpgState(): RpgState {
   const starterWeapon: LootItem = {
@@ -665,13 +986,13 @@ export function createInitialRpgState(): RpgState {
     visualTint: '#ffbe4f',
   };
 
-  return {
+  const base: RpgState = {
     level: 1,
     xp: 0,
     xpNext: xpForLevel(1),
-    skillPoints: 1, // Give 1 point at start so player can immediately taste the skill tree!
+    skillPoints: 1,
     totalSkillPointsEarned: 1,
-    skills: {},
+    skills: { [ROOT_ID]: 1 },
     gold: 25,
     torches: 12,
     flasks: 3,
@@ -694,7 +1015,16 @@ export function createInitialRpgState(): RpgState {
     maxDepthReached: 1,
     totalKills: 0,
     totalOresMined: 0,
+    contracts: [],
+    contractsCompleted: 0,
+    deaths: 0,
+    floorsCleared: 0,
+    torchesThrown: 0,
+    chestsOpened: 0,
+    playSeconds: 0,
   };
+  base.contracts = rollContracts(1, 3, [], base);
+  return base;
 }
 
 export function loadRpgState(): RpgState {
@@ -703,14 +1033,18 @@ export function loadRpgState(): RpgState {
     if (!raw) return createInitialRpgState();
     const parsed = JSON.parse(raw) as Partial<RpgState>;
     const base = createInitialRpgState();
-    return {
+    const merged: RpgState = {
       ...base,
       ...parsed,
       materials: { ...base.materials, ...(parsed.materials ?? {}) },
       equipped: { ...base.equipped, ...(parsed.equipped ?? {}) },
-      skills: { ...(parsed.skills ?? {}) },
+      skills: { ...(parsed.skills ?? {}), [ROOT_ID]: 1 },
       bag: Array.isArray(parsed.bag) ? parsed.bag : [],
+      contracts: Array.isArray(parsed.contracts) && parsed.contracts.length ? parsed.contracts : base.contracts,
     };
+    if (typeof merged.level !== 'number' || merged.level < 1) merged.level = 1;
+    merged.xpNext = xpForLevel(merged.level);
+    return merged;
   } catch {
     return createInitialRpgState();
   }
@@ -733,13 +1067,7 @@ export function resetRpgSave(): RpgState {
 export function salvageValue(item: LootItem): { gold: number; mat: MaterialId; amt: number } {
   const gold = Math.max(3, Math.round(item.value * 0.55));
   const mat: MaterialId =
-    item.level <= 3
-      ? 'copper'
-      : item.level <= 6
-        ? 'iron'
-        : item.level <= 9
-          ? 'goldOre'
-          : 'mythril';
+    item.level <= 3 ? 'copper' : item.level <= 6 ? 'iron' : item.level <= 9 ? 'goldOre' : 'mythril';
   const amt = item.rarity === 'common' ? 1 : item.rarity === 'uncommon' ? 2 : item.rarity === 'rare' ? 3 : 5;
   return { gold, mat, amt };
 }

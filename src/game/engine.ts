@@ -58,60 +58,69 @@ import {
   type Palette,
 } from './sprites';
 import {
+  EQUIP_SLOTS,
+  MAX_UPGRADE,
+  ROOT_ID,
+  SKILL_BY_ID,
+  SLOT_ICON,
+  canAllocate,
+  canRefund,
   computeStats,
   generateItem,
+  getUpgradeCost,
+  itemPowerScore,
   loadRpgState,
   resetRpgSave,
+  salvageValue,
   saveRpgState,
+  spentSkillPoints,
   xpForLevel,
   type DerivedStats,
   type EquipSlot,
   type LootItem,
   type RpgState,
 } from './rpg';
+import {
+  CONTRACT_KINDS,
+  applyContractEvent,
+  makeContract,
+  type Contract,
+  type ContractEvent,
+  type ContractKind,
+} from './contracts';
+import { ACTIONS, PAD_BUTTONS, actionForCode, keyLabel, loadBindings, type Action } from './input';
+import { drawPixelText } from './pixelfont';
+import { MOOD_BY_BIOME, Music } from './music';
+import { drawIcon } from './icons';
+import { loadSettings, saveSettings, type Settings } from './settings';
 
-// ---------------------------------------------------------------------------
-// Input
-// ---------------------------------------------------------------------------
+export type UiModalRequest = 'forge' | 'skills' | 'lift' | 'bag' | 'map' | 'contracts' | 'pause' | null;
 
-type Action =
-  | 'left'
-  | 'right'
-  | 'up'
-  | 'down'
-  | 'jump'
-  | 'dash'
-  | 'attack'
-  | 'torch'
-  | 'heal'
-  | 'interact';
+/** One-shot message for the React HUD (toasts). */
+export interface GameEvent {
+  text: string;
+  color: string;
+  icon?: string;
+}
 
-const KEYMAP: Record<string, Action> = {
-  ArrowLeft: 'left',
-  KeyA: 'left',
-  ArrowRight: 'right',
-  KeyD: 'right',
-  ArrowUp: 'up',
-  KeyW: 'up',
-  ArrowDown: 'down',
-  KeyS: 'down',
-  Space: 'jump',
-  KeyZ: 'jump',
-  KeyJ: 'attack',
-  KeyC: 'attack',
-  KeyF: 'torch',
-  ShiftLeft: 'dash',
-  ShiftRight: 'dash',
-  KeyK: 'dash',
-  KeyX: 'dash',
-  KeyQ: 'heal',
-  Digit1: 'heal',
-  KeyE: 'interact',
-};
+interface Decor {
+  x: number;
+  y: number;
+  kind: 'grass' | 'flower' | 'stalactite' | 'pebble' | 'vine' | 'crystal' | 'vent';
+  seed: number;
+}
 
-export const GAME_KEYS = new Set(Object.keys(KEYMAP));
-
-export type UiModalRequest = 'forge' | 'skills' | 'lift' | 'bag' | null;
+interface Mote {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  max: number;
+  color: string;
+  emissive: boolean;
+  phase: number;
+}
 
 // ---------------------------------------------------------------------------
 // Entity Interfaces
@@ -160,6 +169,7 @@ interface Player extends Body {
   combo: number;
   comboReset: number;
   midasHasteTimer: number;
+  rushTimer: number;
 }
 
 interface TorchEntity extends Body {
@@ -195,6 +205,10 @@ interface Enemy extends Body {
   isBoss?: boolean;
   name: string;
   dead: boolean;
+  /** Frames left before a telegraphed attack fires (0 = idle). */
+  windup: number;
+  /** Frames left to show the "spotted you" marker. */
+  alertT: number;
 }
 
 interface Projectile {
@@ -284,6 +298,15 @@ export interface HudState {
   modalRequest: UiModalRequest;
   muted: boolean;
   newBagCount: number;
+  combo: number;
+  haste: boolean;
+  rush: boolean;
+  dead: boolean;
+  floorCleared: boolean;
+  nearStation: 'forge' | 'skills' | 'lift' | 'board' | null;
+  settings: Settings;
+  mapW: number;
+  mapH: number;
 }
 
 export const MAX_BAG_SIZE = 28;
@@ -334,6 +357,58 @@ function buildBackdrop(th: BiomeTheme, isSurface: boolean): HTMLCanvasElement {
   return c;
 }
 
+/** Tapered crescent drawn pixel-by-pixel so slash arcs stay crisp at native resolution. */
+function drawPixelArc(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  a0: number,
+  a1: number,
+  thick: number,
+  color: string,
+  alpha: number
+) {
+  const x0 = Math.floor(cx - r - thick - 1);
+  const x1 = Math.ceil(cx + r + thick + 1);
+  const y0 = Math.floor(cy - r - thick - 1);
+  const y1 = Math.ceil(cy + r + thick + 1);
+  const prev = ctx.globalAlpha;
+  const span = Math.max(0.01, a1 - a0);
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const dx = x + 0.5 - cx;
+      const dy = y + 0.5 - cy;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d > r || d < r - thick - 1) continue;
+      let a = Math.atan2(dy, dx);
+      while (a < a0) a += Math.PI * 2;
+      while (a >= a0 + Math.PI * 2) a -= Math.PI * 2;
+      if (a > a1) continue;
+      if (d >= r - thick * Math.sin((Math.PI * (a - a0)) / span)) ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  ctx.globalAlpha = prev;
+}
+
+function drawPixelRing(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, color: string, alpha: number) {
+  const x0 = Math.floor(cx - r - 1);
+  const x1 = Math.ceil(cx + r + 1);
+  const y0 = Math.floor(cy - r - 1);
+  const y1 = Math.ceil(cy + r + 1);
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const dx = x + 0.5 - cx;
+      const dy = y + 0.5 - cy;
+      if (Math.abs(Math.sqrt(dx * dx + dy * dy) - r) < 0.75) ctx.fillRect(x, y, 1, 1);
+    }
+  }
+}
+
 const ORE_MAP: Record<string, { mat: MaterialId; hp: number }> = {
   '1': { mat: 'coal', hp: 22 },
   '2': { mat: 'copper', hp: 30 },
@@ -352,6 +427,7 @@ export class Game {
   private ctx: CanvasRenderingContext2D;
   private lighting = new PixelLighting();
   private sfx = new Sfx();
+  private music = new Music();
 
   private held = new Set<Action>();
   private pressed = new Set<Action>();
@@ -384,6 +460,8 @@ export class Game {
   private backdrop!: HTMLCanvasElement;
   private staticTorches: { x: number; y: number; seed: number }[] = [];
   private shrooms: { x: number; y: number; seed: number }[] = [];
+  private exits: { tx: number; ty: number }[] = [];
+  private hurtFlash = 0;
   private oreDamage = new Map<string, number>();
   private crumbleShake = new Map<string, number>();
   private crumbleGone = new Map<string, number>();
@@ -417,6 +495,14 @@ export class Game {
   private interactPrompt = '';
   private activeSign: { title: string; text: string } | null = null;
   private saveTick = 0;
+  private settings: Settings = loadSettings();
+  private events: GameEvent[] = [];
+  private decor: Decor[] = [];
+  private motes: Mote[] = [];
+  private floorCleared = false;
+  private nearStation: HudState['nearStation'] = null;
+  private padHeld = new Set<Action>();
+  private virtualAxis = { x: 0, y: 0 };
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -425,8 +511,12 @@ export class Game {
     this.ctx = ctx;
     ctx.imageSmoothingEnabled = false;
 
+    loadBindings();
+    this.settings = loadSettings();
     this.rpg = loadRpgState();
     this.stats = computeStats(this.rpg);
+    this.sfx.setMuted(!this.settings.sfx);
+    this.music.setEnabled(this.settings.music);
     this.enterDepth(0);
     this.fadeIn = 0;
   }
@@ -437,12 +527,14 @@ export class Game {
     if (this.running) return;
     this.running = true;
     this.lastTime = performance.now();
+    this.music.start();
     this.raf = requestAnimationFrame(this.loop);
   }
 
   stop() {
     this.running = false;
     cancelAnimationFrame(this.raf);
+    this.music.stop();
     saveRpgState(this.rpg);
   }
 
@@ -453,28 +545,100 @@ export class Game {
 
   unlockAudio() {
     this.sfx.unlock();
+    this.music.unlock();
+  }
+
+  getSettings(): Settings {
+    return { ...this.settings };
+  }
+
+  updateSettings(patch: Partial<Settings>) {
+    this.settings = { ...this.settings, ...patch };
+    saveSettings(this.settings);
+    this.sfx.setMuted(!this.settings.sfx);
+    this.music.setEnabled(this.settings.music);
   }
 
   toggleMute() {
-    const m = !this.sfx.isMuted();
-    this.sfx.setMuted(m);
-    return m;
+    this.updateSettings({ sfx: !this.settings.sfx });
+    return !this.settings.sfx;
+  }
+
+  pushEvent(text: string, color = '#ffe066', icon?: string) {
+    this.events.push({ text, color, icon });
+    if (this.events.length > 24) this.events.shift();
+  }
+
+  drainEvents(): GameEvent[] {
+    const out = this.events;
+    this.events = [];
+    return out;
   }
 
   setKey(code: string, down: boolean) {
-    const action = KEYMAP[code];
+    const action = actionForCode(code);
     if (!action) return;
+    if (down && (action === 'attack' || action === 'torch')) this.useMouseAim = false;
+    this.setVirtual(action, down);
+  }
+
+  /** Shared by on-screen touch buttons and the gamepad. */
+  setVirtual(action: Action, down: boolean) {
     if (down) {
       this.sfx.unlock();
-      if (action === 'attack' || action === 'torch') {
-        this.useMouseAim = false;
-      }
+      this.music.unlock();
       if (!this.held.has(action)) {
         this.held.add(action);
         this.pressed.add(action);
       }
     } else {
       this.held.delete(action);
+    }
+  }
+
+  setVirtualAxis(x: number, y: number) {
+    this.virtualAxis.x = x;
+    this.virtualAxis.y = y;
+  }
+
+  private pollGamepad() {
+    let pads: (Gamepad | null)[] = [];
+    try {
+      pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
+    } catch {
+      pads = [];
+    }
+    let gp: Gamepad | null = null;
+    for (const g of pads) {
+      if (g && g.connected) {
+        gp = g;
+        break;
+      }
+    }
+    const want = new Set<Action>();
+    let sx = this.virtualAxis.x;
+    let sy = this.virtualAxis.y;
+    if (gp) {
+      for (const key of Object.keys(PAD_BUTTONS)) {
+        const b = gp.buttons[Number(key)];
+        if (b && (b.pressed || b.value > 0.5)) want.add(PAD_BUTTONS[Number(key)]);
+      }
+      const ax = gp.axes[0] ?? 0;
+      const ay = gp.axes[1] ?? 0;
+      if (Math.abs(ax) > 0.4) sx = ax;
+      if (Math.abs(ay) > 0.4) sy = ay;
+    }
+    if (sx > 0.35) want.add('right');
+    else if (sx < -0.35) want.add('left');
+    if (sy > 0.35) want.add('down');
+    else if (sy < -0.35) want.add('up');
+
+    for (const a of ACTIONS) {
+      const on = want.has(a.id);
+      if (on === this.padHeld.has(a.id)) continue;
+      if (on) this.padHeld.add(a.id);
+      else this.padHeld.delete(a.id);
+      this.setVirtual(a.id, on);
     }
   }
 
@@ -494,6 +658,7 @@ export class Game {
   onPointerDown(button: number, clientX: number, clientY: number) {
     if (this.paused) return;
     this.sfx.unlock();
+    this.music.unlock();
     this.updateMouseFromClient(clientX, clientY);
     this.useMouseAim = true;
     if (button === 0) {
@@ -511,6 +676,7 @@ export class Game {
   releaseAll() {
     this.held.clear();
     this.pressed.clear();
+    this.padHeld.clear();
     this.mouseDownLeft = false;
   }
 
@@ -581,12 +747,9 @@ export class Game {
     const it = this.rpg.bag[idx];
     if (it.locked) return;
     this.rpg.bag.splice(idx, 1);
-    const goldGain = Math.max(3, Math.round(it.value * 0.55));
-    const mat: MaterialId =
-      it.level <= 3 ? 'copper' : it.level <= 6 ? 'iron' : it.level <= 9 ? 'goldOre' : 'mythril';
-    const amt = it.rarity === 'common' ? 1 : it.rarity === 'uncommon' ? 2 : 3;
-    this.rpg.gold += goldGain;
-    this.rpg.materials[mat] += amt;
+    const sv = salvageValue(it);
+    this.rpg.gold += sv.gold;
+    this.rpg.materials[sv.mat] += sv.amt;
     this.sfx.play('coin');
     saveRpgState(this.rpg);
   }
@@ -597,10 +760,10 @@ export class Game {
       const it = this.rpg.bag[i];
       if (it.locked) continue;
       if (it.rarity === 'common' || it.rarity === 'uncommon') {
+        const sv = salvageValue(it);
         this.rpg.bag.splice(i, 1);
-        this.rpg.gold += Math.max(3, Math.round(it.value * 0.55));
-        const mat: MaterialId = it.level <= 3 ? 'copper' : 'iron';
-        this.rpg.materials[mat] += 1;
+        this.rpg.gold += sv.gold;
+        this.rpg.materials[sv.mat] += sv.amt;
         count++;
       }
     }
@@ -615,24 +778,11 @@ export class Game {
     const found =
       Object.values(this.rpg.equipped).find((i) => i?.id === itemId) ??
       this.rpg.bag.find((i) => i.id === itemId);
-    if (!found || found.upgrade >= 10) return false;
-    const next = found.upgrade + 1;
-    const goldCost = Math.round((25 + found.level * 12) * Math.pow(1.45, found.upgrade));
-    const mat: MaterialId =
-      next <= 2
-        ? 'copper'
-        : next <= 4
-          ? 'iron'
-          : next <= 6
-            ? 'goldOre'
-            : next <= 8
-              ? 'mythril'
-              : 'embercore';
-    const matAmt = Math.max(2, Math.min(12, 2 + Math.floor(found.upgrade * 1.2)));
-
-    if (this.rpg.gold < goldCost || this.rpg.materials[mat] < matAmt) return false;
-    this.rpg.gold -= goldCost;
-    this.rpg.materials[mat] -= matAmt;
+    if (!found || found.upgrade >= MAX_UPGRADE) return false;
+    const cost = getUpgradeCost(found);
+    if (this.rpg.gold < cost.gold || this.rpg.materials[cost.mat] < cost.matAmt) return false;
+    this.rpg.gold -= cost.gold;
+    this.rpg.materials[cost.mat] -= cost.matAmt;
     found.upgrade++;
     this.sfx.play('oreBreak');
     this.syncStats(true);
@@ -666,38 +816,133 @@ export class Game {
     return true;
   }
 
-  unlockSkill(nodeId: string, reqId?: string, maxRank = 5): boolean {
-    if (this.rpg.skillPoints <= 0) return false;
-    const cur = this.rpg.skills[nodeId] ?? 0;
-    if (cur >= maxRank) return false;
-    if (reqId && (this.rpg.skills[reqId] ?? 0) <= 0) return false;
-    this.rpg.skills[nodeId] = cur + 1;
+  unlockSkill(nodeId: string): boolean {
+    const node = SKILL_BY_ID[nodeId];
+    if (!node || !canAllocate(this.rpg, node)) return false;
+    this.rpg.skills[nodeId] = (this.rpg.skills[nodeId] ?? 0) + 1;
     this.rpg.skillPoints--;
     this.sfx.play('skill');
     this.syncStats(true);
     return true;
   }
 
+  refundSkill(nodeId: string): boolean {
+    const node = SKILL_BY_ID[nodeId];
+    if (!node || !canRefund(this.rpg, node)) return false;
+    const next = (this.rpg.skills[nodeId] ?? 0) - 1;
+    if (next <= 0) delete this.rpg.skills[nodeId];
+    else this.rpg.skills[nodeId] = next;
+    this.rpg.skillPoints++;
+    this.sfx.play('loot');
+    this.syncStats(false);
+    return true;
+  }
+
   respecSkills() {
-    let spent = 0;
-    for (const k of Object.keys(this.rpg.skills)) {
-      spent += this.rpg.skills[k] ?? 0;
-    }
+    const spent = spentSkillPoints(this.rpg.skills);
     if (spent === 0) return;
-    this.rpg.skills = {};
+    this.rpg.skills = { [ROOT_ID]: 1 };
     this.rpg.skillPoints += spent;
     this.sfx.play('skill');
     this.syncStats(false);
+  }
+
+  /** Equips the highest-scoring item in every slot. */
+  equipBest(): number {
+    let changed = 0;
+    for (const { slot } of EQUIP_SLOTS) {
+      const cur = this.rpg.equipped[slot];
+      let best = cur;
+      let bestScore = cur ? itemPowerScore(cur) : -1;
+      for (const it of this.rpg.bag) {
+        if (it.slot !== slot) continue;
+        const s = itemPowerScore(it);
+        if (s > bestScore) {
+          best = it;
+          bestScore = s;
+        }
+      }
+      if (best && best !== cur) {
+        this.equipItem(best.id);
+        changed++;
+      }
+    }
+    return changed;
+  }
+
+  sortBag() {
+    const order = ['legendary', 'epic', 'rare', 'uncommon', 'common'];
+    this.rpg.bag.sort((a, b) => {
+      const r = order.indexOf(a.rarity) - order.indexOf(b.rarity);
+      if (r !== 0) return r;
+      if (a.slot !== b.slot) return a.slot.localeCompare(b.slot);
+      return itemPowerScore(b) - itemPowerScore(a);
+    });
+    saveRpgState(this.rpg);
+  }
+
+  rerollContracts(): boolean {
+    if (this.rpg.gold < 30) return false;
+    this.rpg.gold -= 30;
+    this.rpg.contracts = this.newContracts([]);
+    this.sfx.play('coin');
+    saveRpgState(this.rpg);
+    return true;
+  }
+
+  private newContracts(exclude: ContractKind[]): Contract[] {
+    const tier = Math.max(1, this.rpg.maxDepthReached);
+    const pool = CONTRACT_KINDS.filter((k) => !exclude.includes(k));
+    const out: Contract[] = [];
+    while (out.length < 3 && pool.length) {
+      const kind = pool.splice(Math.floor(Math.random() * pool.length), 1)[0];
+      out.push(makeContract(tier, this.rpg, kind));
+    }
+    return out;
+  }
+
+  private contractEvent(ev: ContractEvent) {
+    for (let i = 0; i < this.rpg.contracts.length; i++) {
+      const c = this.rpg.contracts[i];
+      if (!applyContractEvent(c, ev)) continue;
+      if (c.progress >= c.target) this.completeContract(i);
+    }
+  }
+
+  private completeContract(i: number) {
+    const c = this.rpg.contracts[i];
+    this.rpg.contractsCompleted++;
+    const sp = this.rpg.contractsCompleted % 3 === 0 ? 1 : 0;
+    this.rpg.gold += c.rewardGold;
+    if (sp) {
+      this.rpg.skillPoints++;
+      this.rpg.totalSkillPointsEarned++;
+    }
+    this.pushEvent(`CONTRACT DONE: ${c.title.toUpperCase()} +${c.rewardGold}G`, '#ffe066', 'check');
+    if (sp) this.pushEvent('+1 SKILL POINT', '#5ceeff', 'star');
+    this.sfx.play('lootRare');
+    const others = this.rpg.contracts.filter((_, j) => j !== i).map((x) => x.kind);
+    const next = this.newContracts(others)[0];
+    if (next) this.rpg.contracts[i] = next;
+    this.gainXp(c.rewardXp);
+    saveRpgState(this.rpg);
   }
 
   // ----- Floor Generation & Loading ----------------------------------------
 
   enterDepth(depth: number) {
     const d = Math.max(0, depth);
+    // Half of the torches still burning on the previous floor are recovered.
+    if (this.torches.length) {
+      this.rpg.torches = Math.min(this.stats.maxTorches, this.rpg.torches + Math.floor(this.torches.length / 2));
+    }
     if (d > this.rpg.maxDepthReached) {
       this.rpg.maxDepthReached = d;
     }
     this.floor = generateFloor(d);
+    this.floorCleared = false;
+    this.nearStation = null;
+    this.music.setMood(MOOD_BY_BIOME[this.floor.theme.id] ?? 'moss');
     this.grid = this.floor.rows.map((r) => r.split(''));
     this.backwall = this.floor.backwall;
     this.lh = this.grid.length;
@@ -719,6 +964,8 @@ export class Game {
     this.particles = [];
     this.texts = [];
     this.rings = [];
+    this.motes = [];
+    this.exits = [];
 
     let spawn = { x: 80, y: 120 };
     for (let ty = 0; ty < this.lh; ty++) {
@@ -733,9 +980,12 @@ export class Game {
           this.staticTorches.push({ x: wx + 4, y: wy + 3, seed: hash(tx, ty) * 100 });
         } else if (ch === 'm') {
           this.shrooms.push({ x: wx + 4, y: wy + 5, seed: hash(tx, ty) * 100 });
+        } else if (ch === 'E') {
+          this.exits.push({ tx, ty });
         }
       }
     }
+    this.buildDecor();
 
     for (const cs of this.floor.chests) {
       this.chests.push({ tx: cs.tx, ty: cs.ty, tier: cs.tier, opened: false });
@@ -785,6 +1035,7 @@ export class Game {
       combo: 0,
       comboReset: 0,
       midasHasteTimer: 0,
+      rushTimer: 0,
     };
 
     if (d === 0) {
@@ -797,6 +1048,8 @@ export class Game {
     this.fadeIn = 26;
     this.snapCam = true;
     this.updateCamera();
+    this.motes = Array.from({ length: 42 }, () => this.makeMote());
+    if (d > 0) this.contractEvent({ type: 'depth', depth: d });
   }
 
   private createEnemy(
@@ -906,6 +1159,8 @@ export class Game {
       isBoss,
       name: `${prefix}${baseName}`,
       dead: false,
+      windup: 0,
+      alertT: 0,
     };
   }
 
@@ -948,6 +1203,15 @@ export class Game {
       modalRequest: this.modalRequest,
       muted: this.sfx.isMuted(),
       newBagCount: this.newBagCount,
+      combo: this.p.combo,
+      haste: this.p.midasHasteTimer > 0,
+      rush: this.p.rushTimer > 0,
+      dead: this.p.state === 'dead',
+      floorCleared: this.floorCleared,
+      nearStation: this.nearStation,
+      settings: { ...this.settings },
+      mapW: this.lw,
+      mapH: this.lh,
     };
   }
 
@@ -978,12 +1242,14 @@ export class Game {
       }
     }
 
-    // Discovered unopened chests
+    // Unopened chests (seen, or revealed by Guiding Beacon torchlight)
     for (const c of this.chests) {
-      if (!c.opened && rev[c.ty * this.lw + c.tx]) {
-        g.fillStyle = c.tier === 'boss' ? '#ff5277' : '#ffd23f';
-        g.fillRect(c.tx, c.ty, 2, 2);
-      }
+      if (c.opened) continue;
+      const seen =
+        rev[c.ty * this.lw + c.tx] || (this.stats.beaconReveal && this.nearTorch(c.tx * TILE + 4, c.ty * TILE + 4, 96));
+      if (!seen) continue;
+      g.fillStyle = c.tier === 'boss' ? '#ff5277' : c.tier === 'dungeon' ? '#cf6eff' : '#ffd23f';
+      g.fillRect(c.tx, c.ty, 2, 2);
     }
 
     // Placed torches
@@ -992,16 +1258,26 @@ export class Game {
       g.fillRect(t.x >> 3, t.y >> 3, 1, 1);
     }
 
-    // Boss indicator if revealed
+    // Monsters in explored areas
     for (const e of this.enemies) {
-      if (!e.dead && e.isBoss) {
-        const etx = Math.floor(e.x / TILE);
-        const ety = Math.floor(e.y / TILE);
-        if (rev[ety * this.lw + etx]) {
-          g.fillStyle = '#ff3b5c';
-          g.fillRect(etx - 1, ety - 1, 3, 3);
-        }
+      if (e.dead) continue;
+      const etx = (e.x + e.w / 2) >> 3;
+      const ety = (e.y + e.h / 2) >> 3;
+      if (!rev[ety * this.lw + etx]) continue;
+      if (e.isBoss) {
+        g.fillStyle = '#ff3b5c';
+        g.fillRect(etx - 1, ety - 1, 3, 3);
+      } else {
+        g.fillStyle = e.elite ? '#ffb85c' : '#b83a52';
+        g.fillRect(etx, ety, 1, 1);
       }
+    }
+
+    // Exit stairs: always shown once the floor is cleared
+    for (const ex of this.exits) {
+      if (!this.floorCleared && !rev[ex.ty * this.lw + ex.tx]) continue;
+      g.fillStyle = (this.frame >> 3) & 1 ? '#ffffff' : '#5ceeff';
+      g.fillRect(ex.tx - 1, ex.ty - 1, 3, 3);
     }
 
     // Player blinking marker
@@ -1110,6 +1386,9 @@ export class Game {
     this.frame++;
     if (this.shake > 0) this.shake--;
     if (this.fadeIn > 0) this.fadeIn--;
+    if (this.hurtFlash > 0) this.hurtFlash--;
+    this.pollGamepad();
+    this.rpg.playSeconds += STEP;
 
     this.saveTick++;
     if (this.saveTick >= 300) {
@@ -1136,10 +1415,11 @@ export class Game {
       if (this.deadTimer <= 0) {
         // Respawn back at Surface Camp keeping all XP, Skills, Gear & Ores!
         this.enterDepth(0);
-        this.spawnText(this.p.x, this.p.y - 10, 'RETURNED TO CAMP', '#ffb85c', true);
+        this.pushEvent('RETURNED TO CAMP', '#ffb85c', 'flame');
       }
     } else {
       this.updatePlayer();
+      this.checkFloorCleared();
     }
 
     this.mouseWorldX = this.camX + this.mouseScreenX;
@@ -1148,6 +1428,21 @@ export class Game {
     this.updateParticles();
     this.updateTexts();
     this.updateRings();
+    this.updateMotes();
+  }
+
+  private checkFloorCleared() {
+    if (this.floorCleared || this.floor.depth <= 0 || this.totalFloorEnemies === 0) return;
+    for (const e of this.enemies) if (!e.dead) return;
+    this.floorCleared = true;
+    this.rpg.floorsCleared++;
+    const d = this.floor.depth;
+    const bonus = Math.round((20 + d * 14) * this.stats.goldMult);
+    this.rpg.gold += bonus;
+    this.pushEvent(`DEPTH ${d} CLEARED! +${bonus}G`, '#63e683', 'check');
+    this.sfx.play('levelUp');
+    this.contractEvent({ type: 'clear' });
+    this.gainXp(Math.round(12 + d * 8));
   }
 
   private tickWorldTimers() {
@@ -1188,7 +1483,7 @@ export class Game {
     const held = this.held;
     const jumpPress = this.pressed.has('jump');
     const dashPress = this.pressed.has('dash');
-    const atkPress = this.pressed.has('attack') || this.mouseDownLeft;
+    const atkPress = this.pressed.has('attack') || held.has('attack') || this.mouseDownLeft;
     const torchPress = this.pressed.has('torch');
     const healPress = this.pressed.has('heal');
     const interactPress = this.pressed.has('interact');
@@ -1201,6 +1496,7 @@ export class Game {
     if (p.comboReset > 0) p.comboReset--;
     else p.combo = 0;
     if (p.midasHasteTimer > 0) p.midasHasteTimer--;
+    if (p.rushTimer > 0) p.rushTimer--;
 
     // Hearth Sanctuary & Campfire healing check
     this.nearHearth = false;
@@ -1306,7 +1602,7 @@ export class Game {
     }
 
     // Horizontal run with Move Speed scaling
-    const hasteBoost = p.midasHasteTimer > 0 ? 1.18 : 1;
+    const hasteBoost = (p.midasHasteTimer > 0 ? 1.18 : 1) * (p.rushTimer > 0 ? 1 + this.stats.rushSpeedPct : 1);
     const maxRun = PHYS.maxRun * this.stats.moveSpdMult * hasteBoost;
     if (p.lockTimer > 0) {
       p.lockTimer--;
@@ -1456,7 +1752,7 @@ export class Game {
     const isFinisher = p.combo === 3;
     this.sfx.play(isFinisher ? 'slashHeavy' : 'slash');
 
-    const reach = isFinisher ? 16 : 13;
+    const reach = (isFinisher ? 16 : 13) + this.stats.slashReach;
     const hx = pcx + Math.cos(angle) * reach;
     const hy = pcy + Math.sin(angle) * reach;
     const hitBox: Box = {
@@ -1548,7 +1844,12 @@ export class Game {
       vx = p.facing * 0.9;
       vy = 0.6;
     }
+    vx *= this.stats.torchThrowMult;
+    vy *= this.stats.torchThrowMult;
 
+    const life = Math.round(TORCH_BASE_LIFE * this.stats.torchLifeMult);
+    this.rpg.torchesThrown++;
+    this.contractEvent({ type: 'torch' });
     this.torches.push({
       x: pcx - 1,
       y: pcy - 2,
@@ -1559,8 +1860,8 @@ export class Game {
       vx,
       vy,
       stuck: false,
-      life: TORCH_BASE_LIFE,
-      maxLife: TORCH_BASE_LIFE,
+      life,
+      maxLife: life,
       burnTick: 10,
       novaDone: false,
       seed: Math.random() * 100,
@@ -1624,6 +1925,7 @@ export class Game {
             this.rpg.torches = Math.min(this.stats.maxTorches + 6, this.rpg.torches + 1);
           }
           this.gainXp(Math.round(5 + this.floor.depth * 3));
+          this.contractEvent({ type: 'mine' });
         } else {
           this.oreDamage.set(key, cur);
           this.sfx.play('mine');
@@ -1635,8 +1937,10 @@ export class Game {
 
   private updateInteractions(pressedE: boolean) {
     const p = this.p;
+    const ek = `[${keyLabel('interact')}]`;
     this.interactPrompt = '';
     this.activeSign = null;
+    this.nearStation = null;
 
     // Signposts
     for (const s of this.floor.signs) {
@@ -1651,11 +1955,11 @@ export class Game {
       if (Math.hypot(c.tx * TILE + 5 - (p.x + 3), c.ty * TILE + 4 - (p.y + 5)) < 16) {
         const label =
           c.tier === 'boss'
-            ? '[E] OPEN DREADVAULT CHEST'
+            ? 'OPEN DREADVAULT CHEST'
             : c.tier === 'dungeon'
-              ? '[E] OPEN GILDED CHEST'
-              : '[E] OPEN SUPPLY CHEST';
-        this.interactPrompt = label;
+              ? 'OPEN GILDED CHEST'
+              : 'OPEN SUPPLY CHEST';
+        this.interactPrompt = `${ek} ${label}`;
         if (pressedE) {
           this.openChest(c);
           return;
@@ -1683,35 +1987,45 @@ export class Game {
           }
         } else if (ch === 'E') {
           const nextD = this.floor.depth + 1;
-          this.interactPrompt = `[E] DELVE TO DEPTH ${nextD}`;
+          this.interactPrompt = `${ek} DELVE TO DEPTH ${nextD}`;
           if (pressedE) {
             this.sfx.play('stairs');
             this.enterDepth(nextD);
             return;
           }
         } else if (ch === 'U') {
-          this.interactPrompt = '[E] ASCEND TO CAMP';
+          this.interactPrompt = `${ek} ASCEND TO CAMP`;
           if (pressedE) {
             this.sfx.play('stairs');
             this.enterDepth(0);
             return;
           }
         } else if (ch === 'A') {
-          this.interactPrompt = '[E] FORGE & UPGRADE GEAR';
+          this.nearStation = 'forge';
+          this.interactPrompt = `${ek} FORGE & UPGRADE GEAR`;
           if (pressedE) {
             this.modalRequest = 'forge';
             return;
           }
         } else if (ch === 'K') {
-          this.interactPrompt = '[E] ANCIENT SKILL OBELISK';
+          this.nearStation = 'skills';
+          this.interactPrompt = `${ek} ANCIENT SKILL OBELISK`;
           if (pressedE) {
             this.modalRequest = 'skills';
             return;
           }
         } else if (ch === 'L') {
-          this.interactPrompt = '[E] MINE LIFT (SELECT DEPTH)';
+          this.nearStation = 'lift';
+          this.interactPrompt = `${ek} MINE LIFT (SELECT DEPTH)`;
           if (pressedE) {
             this.modalRequest = 'lift';
+            return;
+          }
+        } else if (ch === 'C') {
+          this.nearStation = 'board';
+          this.interactPrompt = `${ek} DELVE CONTRACTS`;
+          if (pressedE) {
+            this.modalRequest = 'contracts';
             return;
           }
         }
@@ -1721,6 +2035,8 @@ export class Game {
 
   private openChest(c: ChestEntity) {
     c.opened = true;
+    this.rpg.chestsOpened++;
+    this.contractEvent({ type: 'chest' });
     const wx = c.tx * TILE + 5;
     const wy = c.ty * TILE + 2;
     this.sfx.play('chest');
@@ -1932,6 +2248,7 @@ export class Game {
       if (e.dead) continue;
       e.t++;
       if (e.hurtFlash > 0) e.hurtFlash--;
+      if (e.alertT > 0) e.alertT--;
       if (e.cool > 0) e.cool--;
       if (e.burnTimer > 0) {
         e.burnTimer--;
@@ -1952,6 +2269,7 @@ export class Game {
       }
       if (e.stunTimer > 0) {
         e.stunTimer--;
+        e.windup = 0;
         e.vy = Math.min(e.vy + PHYS.gravity, 4);
         if (e.kind !== 'bat') this.moveY(e, e.vy, true);
         continue;
@@ -1973,6 +2291,7 @@ export class Game {
             }
           }
         }
+        if (e.alerted) e.alertT = 40;
       }
 
       const spdMult = e.elite === 'frenzied' ? 1.45 : 1.0;
@@ -1983,11 +2302,16 @@ export class Game {
           const grounded = this.solidAt(e.x, e.y + e.h, e.w, 1, true, e.y + e.h);
           if (grounded) {
             e.vx *= 0.78;
-            if (e.cool <= 0) {
-              e.dir = e.alerted && dist < 130 ? Math.sign(dx || 1) : e.dir;
-              e.vy = -2.85;
-              e.vx = e.dir * 1.25 * spdMult;
-              e.cool = e.elite === 'frenzied' ? 32 : 52;
+            if (e.windup > 0) {
+              // Telegraph: crouch, then hop
+              if (--e.windup === 0) {
+                e.vy = -2.85;
+                e.vx = e.dir * 1.25 * spdMult;
+              }
+            } else if (e.cool <= 0) {
+              if (e.alerted && dist < 130) e.dir = Math.sign(dx || 1);
+              e.windup = e.elite === 'frenzied' ? 10 : 16;
+              e.cool = e.elite === 'frenzied' ? 44 : 68;
             }
           }
           if (this.moveX(e, e.vx)) {
@@ -2012,13 +2336,18 @@ export class Game {
         case 'spider': {
           e.vy = Math.min(e.vy + PHYS.gravity, 4);
           const grounded = this.solidAt(e.x, e.y + e.h, e.w, 1, true, e.y + e.h);
-          if (e.alerted && dist < 135) {
+          if (e.windup > 0) {
+            e.vx *= 0.7;
+            if (grounded && --e.windup === 0) {
+              e.vy = -3.1;
+              e.vx = e.dir * 2.1 * spdMult;
+            }
+          } else if (e.alerted && dist < 135) {
             e.dir = Math.sign(dx || 1);
             e.vx = approach(e.vx, e.dir * 1.35 * spdMult, 0.18);
             if (grounded && e.cool <= 0 && Math.abs(dx) < 58) {
-              e.vy = -3.1;
-              e.vx = e.dir * 2.1 * spdMult;
-              e.cool = 65;
+              e.windup = 15;
+              e.cool = 80;
             }
           } else {
             e.vx = e.dir * 0.55;
@@ -2030,13 +2359,18 @@ export class Game {
         case 'skeleton': {
           e.vy = Math.min(e.vy + PHYS.gravity, 4);
           const grounded = this.solidAt(e.x, e.y + e.h, e.w, 1, true, e.y + e.h);
-          if (e.alerted && dist < 140) {
-            e.dir = Math.sign(dx || 1);
-            if (e.cool <= 0 && Math.abs(dx) < 34 && grounded) {
+          if (e.windup > 0) {
+            e.vx *= 0.6;
+            if (--e.windup === 0) {
               // Cleaver lunge!
               e.vx = e.dir * 2.5 * spdMult;
               e.vy = -1.4;
-              e.cool = 70;
+            }
+          } else if (e.alerted && dist < 140) {
+            e.dir = Math.sign(dx || 1);
+            if (e.cool <= 0 && Math.abs(dx) < 34 && grounded) {
+              e.windup = 18;
+              e.cool = 88;
             } else {
               e.vx = approach(e.vx, e.dir * 0.85 * spdMult, 0.12);
             }
@@ -2059,23 +2393,29 @@ export class Game {
             const wantDist = 68;
             const moveDir = dist < wantDist ? -e.dir : dist > 105 ? e.dir : 0;
             e.vx = approach(e.vx, moveDir * 0.7 * spdMult, 0.08);
-            if (e.cool <= 0) {
-              e.cool = e.elite === 'frenzied' ? 68 : 105;
-              const ang = Math.atan2(dy, dx);
-              this.sfx.play('spell');
-              this.projectiles.push({
-                x: ecx,
-                y: ecy - 2,
-                vx: Math.cos(ang) * 1.9,
-                vy: Math.sin(ang) * 1.9,
-                friendly: false,
-                dmg: e.atk,
-                life: 140,
-                radius: 3,
-                color: '#d46bff',
-                light: { r: 0.9, g: 0.3, b: 1.2, rad: 30 },
-                hitIds: new Set(),
-              });
+            if (e.windup > 0) {
+              // Telegraph: charge the spell, then release
+              e.vx *= 0.5;
+              if (--e.windup === 0) {
+                const ang = Math.atan2(dy, dx);
+                this.sfx.play('spell');
+                this.projectiles.push({
+                  x: ecx,
+                  y: ecy - 2,
+                  vx: Math.cos(ang) * 1.9,
+                  vy: Math.sin(ang) * 1.9,
+                  friendly: false,
+                  dmg: e.atk,
+                  life: 140,
+                  radius: 3,
+                  color: '#d46bff',
+                  light: { r: 0.9, g: 0.3, b: 1.2, rad: 30 },
+                  hitIds: new Set(),
+                });
+              }
+            } else if (e.cool <= 0) {
+              e.windup = 22;
+              e.cool = e.elite === 'frenzied' ? 90 : 126;
             }
           } else {
             e.vx *= 0.85;
@@ -2087,14 +2427,19 @@ export class Game {
         case 'golem': {
           e.vy = Math.min(e.vy + PHYS.gravity, 4.5);
           const grounded = this.solidAt(e.x, e.y + e.h, e.w, 1, true, e.y + e.h);
-          if (e.alerted && dist < 180) {
-            e.dir = Math.sign(dx || 1);
-            e.vx = approach(e.vx, e.dir * 0.68 * spdMult, 0.08);
-            if (grounded && e.cool <= 0 && dist < 88) {
+          if (e.windup > 0) {
+            e.vx *= 0.7;
+            if (grounded && --e.windup === 0) {
               // Ground slam leap!
               e.vy = -3.7;
               e.vx = e.dir * 1.8;
-              e.cool = e.isBoss ? 88 : 115;
+            }
+          } else if (e.alerted && dist < 180) {
+            e.dir = Math.sign(dx || 1);
+            e.vx = approach(e.vx, e.dir * 0.68 * spdMult, 0.08);
+            if (grounded && e.cool <= 0 && dist < 88) {
+              e.windup = e.isBoss ? 22 : 28;
+              e.cool = e.isBoss ? 110 : 140;
             }
           } else {
             e.vx *= 0.8;
@@ -2141,7 +2486,7 @@ export class Game {
 
       // Contact damage to player
       if (p.state !== 'dead' && p.invuln <= 0 && overlaps(p, e)) {
-        this.hurtPlayer(e.atk, ecx);
+        this.hurtPlayer(e.atk, ecx, e);
         if (e.elite === 'vampiric') {
           e.hp = Math.min(e.maxHp, e.hp + Math.round(e.maxHp * 0.08));
         }
@@ -2152,6 +2497,11 @@ export class Game {
   private damageEnemy(e: Enemy, rawDmg: number, knockDir: number, isBurn = false) {
     if (e.dead) return;
     let dmg = Math.max(1, Math.round(rawDmg * (0.92 + Math.random() * 0.16)));
+    if (!isBurn) {
+      // Battle Trance: stronger as health drops. Executioner: finish wounded foes.
+      dmg = Math.round(dmg * (1 + this.stats.berserkPct * (1 - this.p.hp / Math.max(1, this.stats.maxHp))));
+      if (e.hp / e.maxHp < 0.4) dmg = Math.round(dmg * (1 + this.stats.execPct));
+    }
     const isCrit = !isBurn && Math.random() * 100 < this.stats.critChance;
     if (isCrit) {
       dmg = Math.round(dmg * this.stats.critMult);
@@ -2209,6 +2559,26 @@ export class Game {
     if (this.stats.killHeal > 0) {
       this.p.hp = Math.min(this.stats.maxHp, this.p.hp + this.stats.killHeal);
     }
+
+    // Pyre: burning foes explode
+    if (this.stats.pyreMult > 0 && e.burnTimer > 0) {
+      this.rings.push({ x: ecx, y: ecy, r: 3, maxR: 26, color: '#ff9a3c', life: 12, maxLife: 12 });
+      for (const o of this.enemies) {
+        if (o.dead || o === e) continue;
+        if (Math.hypot(o.x + o.w / 2 - ecx, o.y + o.h / 2 - ecy) < 30) {
+          this.damageEnemy(o, Math.round(this.stats.atk * this.stats.pyreMult), Math.sign(o.x - e.x) || 1);
+        }
+      }
+    }
+
+    // Blood Rush: kills refill a dash and grant a burst of speed
+    if (this.stats.rushDash) {
+      this.p.dashesLeft = Math.min(this.stats.maxDashes, this.p.dashesLeft + 1);
+      this.p.rushTimer = 180;
+    }
+
+    if (e.isBoss) this.pushEvent(`${e.name.toUpperCase()} SLAIN!`, '#ffd23f', 'crown');
+    this.contractEvent({ type: 'kill', elite: Boolean(e.elite), boss: Boolean(e.isBoss) });
 
     // XP reward
     this.gainXp(e.xp);
@@ -2291,10 +2661,12 @@ export class Game {
       });
       this.burst(this.p.x + 3, this.p.y + 5, 28, '#ffe066', 2.6, 0.02, 1, true);
       this.spawnText(this.p.x + 3, this.p.y - 12, `LEVEL ${this.rpg.level}! +1 SKILL PT`, '#ffe066', true);
+      this.pushEvent(`LEVEL ${this.rpg.level} — +1 SKILL POINT`, '#ffe066', 'star');
     }
+    this.contractEvent({ type: 'level', level: this.rpg.level });
   }
 
-  private hurtPlayer(rawDmg: number, sourceX: number) {
+  private hurtPlayer(rawDmg: number, sourceX: number, attacker?: Enemy) {
     const p = this.p;
     if (p.state === 'dead' || p.invuln > 0) return;
     const totalDef = this.stats.def + (this.nearHearth ? this.stats.hearthDefBonus : 0);
@@ -2306,15 +2678,24 @@ export class Game {
     this.sfx.play('hurt');
     this.shake = 6;
     this.shakeMag = 2;
+    this.hurtFlash = 10;
     this.burst(p.x + 3, p.y + 5, 12, '#ff4d6a', 1.8, 0.04, 1, true);
     this.spawnText(p.x + 3, p.y - 5, `-${dmg}`, '#ff4d6a', true);
+
+    // Iron Hide: the attacker takes part of its own hit back
+    if (attacker && this.stats.thornsPct > 0 && !attacker.dead) {
+      this.damageEnemy(attacker, Math.max(1, Math.round(rawDmg * this.stats.thornsPct)), 0, true);
+    }
 
     if (p.hp <= 0) {
       p.hp = 0;
       p.state = 'dead';
-      this.deadTimer = 65;
+      this.deadTimer = 150;
+      this.rpg.deaths++;
       this.sfx.play('death');
       this.burst(p.x + 3, p.y + 5, 30, '#ff4d6a', 2.6, 0.04, 1, true);
+      this.pushEvent('YOU FELL IN THE DARK', '#ff4d6a', 'skull');
+      saveRpgState(this.rpg);
     }
   }
 
@@ -2382,6 +2763,7 @@ export class Game {
           if (this.stats.midasJackpot) p.midasHasteTimer = 180;
           this.sfx.play('coin');
           this.spawnText(d.x, d.y - 4, `+${d.amount}G`, '#ffd23f');
+          this.contractEvent({ type: 'gold', amount: d.amount });
           this.drops.splice(i, 1);
         } else if (d.kind === 'ore' && d.mat) {
           this.rpg.materials[d.mat] += d.amount;
@@ -2409,6 +2791,13 @@ export class Game {
             this.newBagCount++;
             this.sfx.play('loot');
             this.spawnText(d.x, d.y - 6, d.item.name.toUpperCase(), RARITY_INFO[d.item.rarity].color, true);
+            if (d.item.rarity !== 'common' && d.item.rarity !== 'uncommon') {
+              this.pushEvent(
+                `${RARITY_INFO[d.item.rarity].label.toUpperCase()}: ${d.item.name.toUpperCase()}`,
+                RARITY_INFO[d.item.rarity].color,
+                SLOT_ICON[d.item.slot]
+              );
+            }
             this.drops.splice(i, 1);
           } else if (d.age % 90 === 0) {
             this.spawnText(d.x, d.y - 6, 'BAG FULL [TAB]', '#ff6647');
@@ -2499,6 +2888,223 @@ export class Game {
       this.camX += (cx - this.camX) * 0.15;
       this.camY += (cy - this.camY) * 0.15;
     }
+  }
+
+  // ----- Ambient World Dressing ---------------------------------------------
+
+  private nearTorch(x: number, y: number, r: number): boolean {
+    for (const t of this.torches) if (Math.hypot(t.x - x, t.y - y) < r) return true;
+    return false;
+  }
+
+  /** Purely visual props (grass, stalactites, vines, crystals) scattered over the tile map. */
+  private buildDecor() {
+    this.decor = [];
+    const surface = this.floor.depth === 0;
+    const biome = this.floor.theme.id;
+    for (let ty = 1; ty < this.lh - 1; ty++) {
+      for (let tx = 1; tx < this.lw - 1; tx++) {
+        const ch = this.grid[ty][tx];
+        if (ch !== '#' && ch !== 'D') continue;
+        const above = this.grid[ty - 1][tx];
+        const below = this.grid[ty + 1][tx];
+        const h = hash(tx * 7 + 3, ty * 13 + 5);
+        const seed = hash(tx * 3 + 11, ty * 5 + 7) * 100;
+        const wx = tx * TILE;
+        const wy = ty * TILE;
+
+        if (above === '.') {
+          const openSky = surface && (this.backwall[ty - 1]?.[tx] ?? '.') === '.';
+          if (openSky) {
+            if (h < 0.5) this.decor.push({ x: wx, y: wy, kind: 'grass', seed });
+            else if (h < 0.62) this.decor.push({ x: wx, y: wy, kind: 'flower', seed });
+          } else if (ch === '#') {
+            if (biome === 'biolume' && h < 0.05) this.decor.push({ x: wx, y: wy, kind: 'crystal', seed });
+            else if (biome === 'obsidian' && h < 0.035) this.decor.push({ x: wx, y: wy, kind: 'vent', seed });
+            else if (h < 0.15) this.decor.push({ x: wx, y: wy, kind: 'pebble', seed });
+          }
+        } else if (below === '.' && ch === '#') {
+          if ((biome === 'moss' || biome === 'outpost') && h < 0.08) this.decor.push({ x: wx, y: wy + TILE, kind: 'vine', seed });
+          else if (h > 0.87) this.decor.push({ x: wx, y: wy + TILE, kind: 'stalactite', seed });
+        }
+      }
+    }
+  }
+
+  private drawDecor(ctx: CanvasRenderingContext2D, emissiveOnly = false) {
+    const th = this.floor.theme;
+    const x0 = this.camX - 12;
+    const x1 = this.camX + VIEW_W + 12;
+    const y0 = this.camY - 18;
+    const y1 = this.camY + VIEW_H + 12;
+    for (const d of this.decor) {
+      if (d.x < x0 || d.x > x1 || d.y < y0 || d.y > y1) continue;
+      if (emissiveOnly && d.kind !== 'crystal' && d.kind !== 'vent') continue;
+      const x = d.x;
+      const y = d.y;
+      switch (d.kind) {
+        case 'grass': {
+          const sway = Math.sin(this.frame * 0.05 + d.seed) > 0.6 ? 1 : 0;
+          ctx.fillStyle = '#3f8f4e';
+          ctx.fillRect(x + 1, y - 2, 1, 2);
+          ctx.fillRect(x + 4, y - 1, 1, 1);
+          ctx.fillStyle = '#63c46a';
+          ctx.fillRect(x + 2 + sway, y - 3, 1, 3);
+          ctx.fillRect(x + 5, y - 2, 1, 2);
+          break;
+        }
+        case 'flower': {
+          ctx.fillStyle = '#3f8f4e';
+          ctx.fillRect(x + 3, y - 3, 1, 3);
+          ctx.fillStyle = d.seed > 50 ? '#ffe066' : '#ff9ec4';
+          ctx.fillRect(x + 2, y - 5, 3, 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(x + 3, y - 5, 1, 1);
+          break;
+        }
+        case 'stalactite': {
+          const len = 2 + Math.floor(d.seed % 4);
+          ctx.fillStyle = th.stone;
+          ctx.fillRect(x + 1, y, 6, 1);
+          ctx.fillRect(x + 2, y + 1, 4, Math.max(1, len - 1));
+          ctx.fillStyle = th.stoneLight;
+          ctx.fillRect(x + 2, y + 1, 1, Math.max(1, len - 1));
+          ctx.fillStyle = th.stoneDark;
+          ctx.fillRect(x + 3, y + len, 1, 1);
+          break;
+        }
+        case 'pebble': {
+          ctx.fillStyle = th.stoneLight;
+          ctx.fillRect(x + 2, y - 1, 2, 1);
+          ctx.fillStyle = th.stone;
+          ctx.fillRect(x + 1, y - 1, 1, 1);
+          ctx.fillRect(x + 5, y - 1, 1, 1);
+          break;
+        }
+        case 'vine': {
+          const sway = Math.sin(this.frame * 0.04 + d.seed) > 0.5 ? 1 : 0;
+          const len = 4 + Math.floor(d.seed % 5);
+          ctx.fillStyle = '#2f7a48';
+          for (let i = 0; i < len; i++) ctx.fillRect(x + 3 + (i > 2 ? sway : 0), y + i, 1, 1);
+          ctx.fillStyle = '#4fb86a';
+          ctx.fillRect(x + 4, y + 1, 1, 1);
+          ctx.fillRect(x + 2 + sway, y + 3, 1, 1);
+          ctx.fillRect(x + 4 + sway, y + len - 1, 1, 1);
+          break;
+        }
+        case 'crystal': {
+          ctx.globalAlpha = 0.6 + 0.4 * Math.sin(this.frame * 0.08 + d.seed);
+          ctx.fillStyle = th.shroomGlow.hex;
+          ctx.fillRect(x + 3, y - 4, 2, 4);
+          ctx.fillRect(x + 2, y - 2, 1, 2);
+          ctx.fillRect(x + 5, y - 3, 1, 3);
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(x + 3, y - 4, 1, 1);
+          break;
+        }
+        case 'vent': {
+          ctx.fillStyle = '#1a0a0f';
+          ctx.fillRect(x + 1, y - 1, 6, 1);
+          ctx.fillStyle = '#ff6a1f';
+          ctx.fillRect(x + 2, y - 1, 4, 1);
+          ctx.fillStyle = '#ffd24c';
+          ctx.fillRect(x + 3, y - 1, 2, 1);
+          break;
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  private makeMote(): Mote {
+    const id = this.floor.theme.id;
+    const r = Math.random();
+    const life = 180 + Math.random() * 360;
+    const base = {
+      x: this.camX + Math.random() * VIEW_W,
+      y: this.camY + Math.random() * VIEW_H,
+      life,
+      max: life,
+      phase: Math.random() * 6.28,
+    };
+    if (id === 'obsidian' && r < 0.6) {
+      return { ...base, vx: (Math.random() - 0.5) * 0.15, vy: -0.25 - Math.random() * 0.3, color: r < 0.3 ? '#ffd24c' : '#ff6a1f', emissive: true };
+    }
+    if (id === 'biolume' && r < 0.6) {
+      return { ...base, vx: (Math.random() - 0.5) * 0.12, vy: -0.04 - Math.random() * 0.1, color: r < 0.3 ? '#4df0ff' : '#5ce68a', emissive: true };
+    }
+    if (id === 'outpost' && r < 0.35) {
+      return { ...base, vx: (Math.random() - 0.5) * 0.2, vy: (Math.random() - 0.5) * 0.1, color: '#ffe380', emissive: true };
+    }
+    if (id === 'catacombs' && r < 0.35) {
+      return { ...base, vx: (Math.random() - 0.5) * 0.1, vy: -0.08 - Math.random() * 0.08, color: '#d46bff', emissive: true };
+    }
+    return { ...base, vx: (Math.random() - 0.5) * 0.12, vy: 0.02 + Math.random() * 0.08, color: '#b9b2cf', emissive: false };
+  }
+
+  private updateMotes() {
+    for (let i = 0; i < this.motes.length; i++) {
+      const m = this.motes[i];
+      m.x += m.vx + Math.sin(this.frame * 0.02 + m.phase) * 0.04;
+      m.y += m.vy;
+      m.life--;
+      if (
+        m.life <= 0 ||
+        m.x < this.camX - 8 ||
+        m.x > this.camX + VIEW_W + 8 ||
+        m.y < this.camY - 8 ||
+        m.y > this.camY + VIEW_H + 8
+      ) {
+        this.motes[i] = this.makeMote();
+      }
+    }
+  }
+
+  private drawMotes(ctx: CanvasRenderingContext2D, emissive: boolean) {
+    for (const m of this.motes) {
+      if (m.emissive !== emissive) continue;
+      const fade = Math.min(1, m.life / 60, (m.max - m.life) / 60);
+      const blink = m.emissive ? 0.55 + 0.45 * Math.sin(this.frame * 0.09 + m.phase) : 1;
+      ctx.globalAlpha = Math.max(0, fade * blink * (m.emissive ? 0.9 : 0.5));
+      ctx.fillStyle = m.color;
+      ctx.fillRect(Math.round(m.x), Math.round(m.y), 1, 1);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** Floating pixel icons over interactive stations. */
+  private drawMarkers(ctx: CanvasRenderingContext2D) {
+    const p = this.p;
+    const icons: Record<string, string> = { A: 'anvil', K: 'star', L: 'lift', U: 'lift', E: 'stairs', C: 'scroll' };
+    const tx0 = Math.max(0, Math.floor(this.camX / TILE) - 1);
+    const tx1 = Math.min(this.lw - 1, Math.floor((this.camX + VIEW_W) / TILE) + 1);
+    const ty0 = Math.max(0, Math.floor(this.camY / TILE) - 1);
+    const ty1 = Math.min(this.lh - 1, Math.floor((this.camY + VIEW_H) / TILE) + 1);
+    for (let ty = ty0; ty <= ty1; ty++) {
+      for (let tx = tx0; tx <= tx1; tx++) {
+        const ch = this.grid[ty][tx];
+        const name = icons[ch];
+        if (!name) continue;
+        const wx = tx * TILE;
+        const wy = ty * TILE;
+        const near = Math.hypot(wx + 4 - (p.x + 3), wy + 4 - (p.y + 5)) < 72;
+        if (!near && !(ch === 'E' && this.floorCleared)) continue;
+        const bob = Math.round(Math.sin(this.frame * 0.08 + tx) * 1.5);
+        drawIcon(ctx, name, wx, wy - 14 + bob, 1);
+      }
+    }
+  }
+
+  private drawSlash(ctx: CanvasRenderingContext2D) {
+    const p = this.p;
+    if (p.atkAnim <= 0 || p.state === 'dead') return;
+    const wpnTint = this.rpg.equipped.weapon?.visualTint ?? '#dce6ff';
+    const prog = 1 - p.atkAnim / 9;
+    const r = (p.combo === 3 ? 15 : 12) + this.stats.slashReach;
+    const a0 = p.atkAngle - 1.25 + prog * 1.1;
+    drawPixelArc(ctx, p.x + p.w / 2, p.y + p.h / 2, r, a0, a0 + 1.5, p.combo === 3 ? 4 : 3, wpnTint, 0.6);
+    drawPixelArc(ctx, p.x + p.w / 2, p.y + p.h / 2, r + 1, a0 + 0.2, a0 + 1.3, 1, '#ffffff', 0.95);
   }
 
   // ----- Rendering & Realistic Pixel Lighting ------------------------------
@@ -2708,6 +3314,24 @@ export class Game {
         ctx.fillRect(x + 3, y - 3, 2, 6);
         break;
       }
+      case 'C': {
+        // Delve Contract Board
+        ctx.fillStyle = '#5c361e';
+        ctx.fillRect(x, y - 4, 1, 12);
+        ctx.fillRect(x + 7, y - 4, 1, 12);
+        ctx.fillStyle = '#8c5832';
+        ctx.fillRect(x, y - 7, 8, 8);
+        ctx.fillStyle = '#6e4424';
+        ctx.fillRect(x, y, 8, 1);
+        ctx.fillStyle = '#f2eadf';
+        ctx.fillRect(x + 1, y - 6, 2, 3);
+        ctx.fillRect(x + 4, y - 5, 3, 3);
+        ctx.fillStyle = '#ff4d6a';
+        ctx.fillRect(x + 1, y - 4, 1, 1);
+        ctx.fillStyle = '#ffe066';
+        ctx.fillRect(x + 5, y - 3, 1, 1);
+        break;
+      }
       case 'L':
       case 'U': {
         // Mine Lift / Ascend Rope
@@ -2739,12 +3363,12 @@ export class Game {
   }
 
   private drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy) {
-    const rx = Math.round(e.x);
+    const rx = Math.round(e.x) + (e.windup > 0 ? this.frame & 1 : 0);
     const ry = Math.round(e.y);
     const flash = e.hurtFlash > 0;
     const flip = e.dir < 0;
 
-    const eliteTint =
+    let eliteTint: string | null =
       e.elite === 'blazing'
         ? '#ff7724'
         : e.elite === 'frenzied'
@@ -2754,6 +3378,8 @@ export class Game {
             : e.elite === 'gilded'
               ? '#ffd23f'
               : null;
+    // Attack telegraph: the monster flashes red and trembles before it strikes.
+    if (e.windup > 0 && (this.frame & 2) === 0) eliteTint = '#ff4d6a';
 
     if (flash) {
       ctx.fillStyle = '#ffffff';
@@ -2880,27 +3506,13 @@ export class Game {
         pose = PLAYER_POSES.air;
       }
     } else if (p.moving) {
-      pose = (p.runT >> 3) & 1 ? PLAYER_POSES.runA : PLAYER_POSES.runB;
+      const fr = (p.runT >> 2) & 3;
+      pose = fr === 0 ? PLAYER_POSES.runA : fr === 2 ? PLAYER_POSES.runB : PLAYER_POSES.stand;
     }
 
     const sq = p.squash > 0 ? 1 : 0;
-    drawRows(ctx, pose, pal, Math.round(p.x) - 1, Math.round(p.y) + sq, flip);
-
-    // Draw Weapon Swing Crescent Arc!
-    if (p.atkAnim > 0) {
-      const wpnTint = this.rpg.equipped.weapon?.visualTint ?? '#dce6ff';
-      const prog = 1 - p.atkAnim / 9;
-      const pcx = p.x + p.w / 2;
-      const pcy = p.y + p.h / 2;
-      const r = p.combo === 3 ? 14 : 11;
-      ctx.save();
-      ctx.strokeStyle = prog < 0.4 ? '#ffffff' : wpnTint;
-      ctx.lineWidth = p.combo === 3 ? 3 : 2;
-      ctx.beginPath();
-      ctx.arc(pcx, pcy, r, p.atkAngle - 1.05 + prog * 0.5, p.atkAngle + 1.05 + prog * 0.3);
-      ctx.stroke();
-      ctx.restore();
-    }
+    const bob = !p.moving && p.onGround && p.atkAnim <= 0 && (this.frame >> 5) & 1 ? 1 : 0;
+    drawRows(ctx, pose, pal, Math.round(p.x) - 1, Math.round(p.y) + sq + bob, flip);
   }
 
   private drawDrop(ctx: CanvasRenderingContext2D, d: WorldDrop) {
@@ -2983,7 +3595,7 @@ export class Game {
       out.push({
         x: st.x,
         y: st.y,
-        radius: 48 * flick,
+        radius: 58 * flick,
         r: 1.1,
         g: 0.72,
         b: 0.34,
@@ -3022,7 +3634,7 @@ export class Game {
           out.push({
             x: wx,
             y: wy,
-            radius: 68 + 3 * Math.sin(this.frame * 0.3),
+            radius: 80 + 3 * Math.sin(this.frame * 0.3),
             r: 1.35,
             g: 0.78,
             b: 0.32,
@@ -3118,7 +3730,7 @@ export class Game {
     const cy = Math.round(this.camY);
     let sx = 0;
     let sy = 0;
-    if (this.shake > 0) {
+    if (this.shake > 0 && this.settings.shake) {
       sx = Math.round((Math.random() * 2 - 1) * this.shakeMag);
       sy = Math.round((Math.random() * 2 - 1) * this.shakeMag);
     }
@@ -3165,6 +3777,8 @@ export class Game {
       }
     }
 
+    this.drawDecor(ctx);
+
     // 3. Chests
     for (const c of this.chests) {
       const pal =
@@ -3200,17 +3814,19 @@ export class Game {
       ctx.fillStyle = q.color;
       ctx.fillRect(Math.round(q.x), Math.round(q.y), q.size, q.size);
     }
+    this.drawMotes(ctx, false);
     ctx.globalAlpha = 1;
 
     // 8. REALISTIC PIXEL-ART LIGHTING COMPOSITE (Shadow-cast + 4x4 Bayer Dither + Glow)
     const lights = this.gatherLights();
+    const amb = this.floor.theme.ambientLight;
     this.lighting.renderAndComposite(
       ctx,
       cx - sx,
       cy - sy,
       lights,
       this.isOpaqueTile,
-      this.floor.theme.ambientLight,
+      { r: amb.r * 1.6, g: amb.g * 1.6, b: amb.b * 1.6 },
       this.floor.surfaceLightCutoffX,
       this.revealed,
       this.lw,
@@ -3240,6 +3856,14 @@ export class Game {
         ctx.fillStyle = e.elite ? '#ffd23f' : '#ff4d6a';
         ctx.fillRect(bx, by, Math.max(1, Math.round((e.hp / e.maxHp) * bw)), 2);
       }
+      if (e.alertT > 0) {
+        ctx.globalAlpha = 1;
+        drawPixelText(ctx, '!', Math.round(e.x + e.w / 2), Math.round(e.y - 13), '#ff4d6a', {
+          align: 'center',
+          scale: 2,
+          outline: '#12060c',
+        });
+      }
     }
     ctx.globalAlpha = 1;
 
@@ -3263,6 +3887,12 @@ export class Game {
     }
     ctx.globalAlpha = 1;
 
+    // Glowing crystals, lava vents, drifting spores and station markers
+    this.drawDecor(ctx, true);
+    this.drawMotes(ctx, true);
+    this.drawMarkers(ctx);
+    this.drawSlash(ctx);
+
     // Projectiles (Crescent Waves & Necro Spells)
     for (const pr of this.projectiles) {
       fillCircle(ctx, pr.x, pr.y, pr.radius, pr.color);
@@ -3271,15 +3901,9 @@ export class Game {
 
     // Shockwave Rings (Sunburst Nova, Level Up, Boss Slam)
     for (const r of this.rings) {
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, r.life / r.maxLife);
-      ctx.strokeStyle = r.color;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
+      drawPixelRing(ctx, r.x, r.y, r.r, r.color, Math.max(0, r.life / r.maxLife));
     }
+    ctx.globalAlpha = 1;
 
     // Emissive sparks & embers
     for (const q of this.particles) {
@@ -3290,17 +3914,11 @@ export class Game {
     }
     ctx.globalAlpha = 1;
 
-    // Crisp Pixel Floating Combat Numbers
-    ctx.font = '5px "Press Start 2P", monospace';
-    ctx.textAlign = 'center';
+    // Crisp Pixel Floating Combat Numbers (4x5 bitmap font, no antialiasing)
     for (const t of this.texts) {
-      ctx.globalAlpha = Math.min(1, (t.life / t.maxLife) * 1.4);
-      const tx = Math.round(t.x);
-      const ty = Math.round(t.y);
-      ctx.fillStyle = '#090612';
-      ctx.fillText(t.text, tx + 1, ty + 1);
-      ctx.fillStyle = t.color;
-      ctx.fillText(t.text, tx, ty);
+      const s = t.big && t.text.length <= 12 ? 2 : 1;
+      ctx.globalAlpha = Math.min(1, (t.life / t.maxLife) * 1.6);
+      drawPixelText(ctx, t.text, t.x, t.y - 5 * s, t.color, { align: 'center', scale: s, outline: '#090612' });
     }
     ctx.globalAlpha = 1;
 
@@ -3315,8 +3933,24 @@ export class Game {
       ctx.fillRect(mx, my + 2, 1, 1);
     }
 
-    // Screen-space Death / Floor Transition Fade
+    // Screen-space vignette, damage flash, low-health pulse and transition fade
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const vig = ctx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.5, VIEW_W / 2, VIEW_H / 2, VIEW_W * 0.66);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(4,2,10,0.34)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+
+    const hpFrac = this.p.hp / Math.max(1, this.stats.maxHp);
+    const red = Math.max(this.hurtFlash / 10, this.p.state !== 'dead' && hpFrac < 0.3 ? 0.3 + 0.2 * Math.sin(this.frame * 0.16) : 0);
+    if (red > 0) {
+      const dmgGrad = ctx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.3, VIEW_W / 2, VIEW_H / 2, VIEW_W * 0.6);
+      dmgGrad.addColorStop(0, 'rgba(160,0,30,0)');
+      dmgGrad.addColorStop(1, `rgba(170,10,40,${Math.min(0.6, red * 0.7)})`);
+      ctx.fillStyle = dmgGrad;
+      ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    }
+
     const fade =
       this.p.state === 'dead'
         ? Math.min(1, (65 - this.deadTimer) / 28)

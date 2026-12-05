@@ -11,6 +11,14 @@ export interface LightSource {
   revealMap?: boolean;
 }
 
+// Distance falloff lookup. Gentler than a quadratic curve so the rim of each light stays
+// readable while everything beyond the radius still falls to black.
+const ATT_LUT = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  const n = i / 255;
+  ATT_LUT[i] = Math.pow(1 - n, 1.35) * (1 + 0.35 * n);
+}
+
 const NUM_RAYS = 256;
 const INV_TAU = 1 / (Math.PI * 2);
 const COS_LUT = new Float32Array(NUM_RAYS);
@@ -242,8 +250,7 @@ export class PixelLighting {
           }
 
           const norm = dist * invRad;
-          const oneMinus = 1 - norm;
-          const att = oneMinus * oneMinus * (1 + 0.45 * norm) * vis;
+          const att = ATT_LUT[(norm * 255) | 0] * vis;
 
           const idx = rowOff + sx;
           bufR[idx] += att * L.r;

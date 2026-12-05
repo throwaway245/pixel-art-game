@@ -218,6 +218,7 @@ function buildOutpostFloor(): GeneratedFloor {
   put(g, 15, 19, 'F'); // Campfire (heals & restores flasks/torches)
   put(g, 22, 19, 'A'); // Forge Anvil
   put(g, 29, 19, 'K'); // Skill Obelisk
+  put(g, 32, 19, 'C'); // Delve Contract Board
   put(g, 36, 19, 'L'); // Mine Lift Teleporter (select any unlocked cave depth!)
   put(g, 39, 19, 't');
 
@@ -250,7 +251,7 @@ function buildOutpostFloor(): GeneratedFloor {
     tx: 48,
     ty: 19,
     title: 'CAVERN THRESHOLD',
-    text: '[J / L-CLICK] Slash & Mine Ores   [F / R-CLICK] Throw Torch into the dark!',
+    text: 'Slash ore veins to mine them, and throw torches to push back the dark. Work the Contract Board at camp for bonus gold and skill points.',
   });
 
   // Descend into sunken cavern chamber (x = 63..99, y = 11..24)
