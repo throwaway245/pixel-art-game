@@ -1,6 +1,5 @@
-// Core rendering and physics constants for Wonderpeak.
-// The game renders at a native 320x180 resolution and is scaled up with
-// nearest-neighbour filtering to keep the pixel-art crisp.
+// Core rendering, physics, lighting, and ARPG constants for Emberdelve.
+// Built on the native 320x180 pixel-art resolution with nearest-neighbour scaling.
 
 export const VIEW_W = 320;
 export const VIEW_H = 180;
@@ -10,49 +9,121 @@ export const STEP = 1 / 60;
 export const PLAYER_W = 6;
 export const PLAYER_H = 10;
 
-// Tuned in "pixels per frame" at a fixed 60 Hz step, Celeste style.
+// Tuned in "pixels per frame" at a fixed 60 Hz step, Celeste style (from base game).
 export const PHYS = {
-  maxRun: 2.0,
-  runAccel: 0.45,
-  airAccel: 0.3,
-  groundFriction: 0.5,
-  airFriction: 0.12,
-  gravity: 0.32,
-  maxFall: 3.4,
+  maxRun: 2.05,
+  runAccel: 0.46,
+  airAccel: 0.32,
+  groundFriction: 0.52,
+  airFriction: 0.13,
+  gravity: 0.31,
+  maxFall: 3.5,
   fastFall: 4.8,
-  wallSlide: 1.1,
-  jumpSpeed: -4.2,
-  jumpCutSpeed: -2.3,
+  wallSlide: 1.05,
+  jumpSpeed: -4.25,
+  jumpCutSpeed: -2.2,
   jumpBuffer: 6,
   coyote: 6,
-  springSpeed: -6.4,
-  wallJumpX: 3.1,
-  wallJumpY: -3.9,
-  wallJumpLock: 12,
+  springSpeed: -6.2,
+  wallJumpX: 3.0,
+  wallJumpY: -3.95,
+  wallJumpLock: 11,
   wallGrace: 6,
-  dashSpeed: 5,
+  dashSpeed: 5.1,
   dashTime: 9,
   dashBuffer: 5,
-  stompBounce: -3.4,
-  stompBounceHigh: -4.6,
-  bloomBounce: -3.6,
+  pogoBounce: -3.7,
 };
 
-export const WONDER_DURATION = 360; // frames enemies stay "bloomed"
-export const FLOWER_COOLDOWN = 240;
-export const CRYSTAL_RESPAWN = 150;
+export const TORCH_BASE_LIFE = 60 * 75; // 75 seconds per thrown torch
 export const CRUMBLE_DELAY = 26;
-export const CRUMBLE_RESPAWN = 170;
+export const CRUMBLE_RESPAWN = 180;
 
-export const QUIPS: string[] = [
-  "Ooh! Hold on to your petals!",
-  "The whole mountain just bloomed!",
-  "Pink ones are solid now. Blue ones are dreamy.",
-  "Shh... the bugs are feeling very silly.",
-  "Did you feel that? The wind changed direction!",
-  "Tap the petals. Watch the world rearrange.",
-  "Every bloom is a door. Every door is a bloom.",
-  "Careful! Some things are still very much sharp.",
-  "Take a breath, then take the dash.",
-  "Fly true, little one. The summit is listening.",
-];
+export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+
+export const RARITY_ORDER: Rarity[] = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
+
+export const RARITY_INFO: Record<
+  Rarity,
+  {
+    label: string;
+    color: string;
+    bg: string;
+    border: string;
+    lightR: number;
+    lightG: number;
+    lightB: number;
+    lightRadius: number;
+    mult: number;
+  }
+> = {
+  common: {
+    label: 'Common',
+    color: '#d8d6e4',
+    bg: '#1c1926',
+    border: '#6e6a82',
+    lightR: 0.35,
+    lightG: 0.35,
+    lightB: 0.4,
+    lightRadius: 12,
+    mult: 1.0,
+  },
+  uncommon: {
+    label: 'Uncommon',
+    color: '#63e683',
+    bg: '#13261b',
+    border: '#35a856',
+    lightR: 0.25,
+    lightG: 0.85,
+    lightB: 0.42,
+    lightRadius: 18,
+    mult: 1.28,
+  },
+  rare: {
+    label: 'Rare',
+    color: '#52b4ff',
+    bg: '#121f33',
+    border: '#3282db',
+    lightR: 0.28,
+    lightG: 0.68,
+    lightB: 1.05,
+    lightRadius: 26,
+    mult: 1.65,
+  },
+  epic: {
+    label: 'Epic',
+    color: '#cf6eff',
+    bg: '#241333',
+    border: '#a142db',
+    lightR: 0.85,
+    lightG: 0.35,
+    lightB: 1.15,
+    lightRadius: 34,
+    mult: 2.15,
+  },
+  legendary: {
+    label: 'Legendary',
+    color: '#ffbe3d',
+    bg: '#30200e',
+    border: '#f59e1b',
+    lightR: 1.25,
+    lightG: 0.82,
+    lightB: 0.22,
+    lightRadius: 46,
+    mult: 2.9,
+  },
+};
+
+export type MaterialId = 'coal' | 'copper' | 'iron' | 'goldOre' | 'mythril' | 'embercore';
+
+export const MATERIAL_INFO: Record<
+  MaterialId,
+  { name: string; short: string; color: string; shine: string; minDepth: number; value: number }
+> = {
+  coal: { name: 'Ember Coal', short: 'COAL', color: '#3b3745', shine: '#ff8533', minDepth: 1, value: 4 },
+  copper: { name: 'Copper Ore', short: 'COPR', color: '#c96c3e', shine: '#ffa570', minDepth: 1, value: 8 },
+  iron: { name: 'Iron Ore', short: 'IRON', color: '#8f9bb3', shine: '#dce5f7', minDepth: 1, value: 14 },
+  goldOre: { name: 'Sun Gold', short: 'GOLD', color: '#e6ad29', shine: '#fff08a', minDepth: 2, value: 26 },
+  mythril: { name: 'Mythril Shard', short: 'MYTH', color: '#3ed4d9', shine: '#b8ffff', minDepth: 3, value: 48 },
+  embercore: { name: 'Abyssal Core', short: 'CORE', color: '#ff3d6e', shine: '#ffb8cc', minDepth: 4, value: 90 },
+};

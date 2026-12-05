@@ -1,23 +1,34 @@
-// Tiny chiptune sound effects generated with the Web Audio API.
-// No audio files are needed; everything is synthesised on the fly.
+// Procedural chiptune sound effects generated with the Web Audio API.
+// Expanded from Wonderpeak's Sfx engine for cave combat, mining, torches, and loot.
 
 export type SfxName =
   | 'jump'
   | 'wallJump'
   | 'dash'
-  | 'spring'
-  | 'stomp'
-  | 'pop'
-  | 'death'
-  | 'collect'
-  | 'crystal'
-  | 'checkpoint'
-  | 'flower'
+  | 'slash'
+  | 'slashHeavy'
+  | 'hit'
+  | 'crit'
+  | 'kill'
+  | 'torchThrow'
+  | 'torchStick'
+  | 'mine'
+  | 'oreBreak'
+  | 'coin'
+  | 'loot'
+  | 'lootRare'
+  | 'lootLegendary'
+  | 'chest'
+  | 'hurt'
+  | 'heal'
+  | 'levelUp'
+  | 'skill'
+  | 'stairs'
   | 'break'
   | 'crush'
-  | 'seek'
-  | 'clear'
-  | 'thorn';
+  | 'spell'
+  | 'death'
+  | 'spring';
 
 export class Sfx {
   private ctx: AudioContext | null = null;
@@ -25,7 +36,9 @@ export class Sfx {
 
   private ensure(): AudioContext | null {
     if (!this.ctx) {
-      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AC =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AC) return null;
       this.ctx = new AC();
     }
@@ -49,7 +62,7 @@ export class Sfx {
     freq: number,
     dur: number,
     type: OscillatorType = 'square',
-    vol = 0.07,
+    vol = 0.06,
     slideTo?: number,
     delay = 0
   ) {
@@ -59,7 +72,7 @@ export class Sfx {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = type;
-    osc.frequency.setValueAtTime(freq, t0);
+    osc.frequency.setValueAtTime(Math.max(20, freq), t0);
     if (slideTo !== undefined) {
       osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
     }
@@ -70,60 +83,139 @@ export class Sfx {
     osc.stop(t0 + dur + 0.02);
   }
 
+  private noise(dur: number, vol = 0.05, delay = 0, bandFreq = 900) {
+    const ctx = this.ensure();
+    if (!ctx || this.muted) return;
+    const t0 = ctx.currentTime + delay;
+    const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(bandFreq, t0);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(vol, t0);
+    gain.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
+    src.connect(filter).connect(gain).connect(ctx.destination);
+    src.start(t0);
+    src.stop(t0 + dur + 0.02);
+  }
+
   play(name: SfxName) {
     switch (name) {
       case 'jump':
-        this.tone(330, 0.12, 'square', 0.05, 660);
+        this.tone(290, 0.1, 'square', 0.045, 580);
         break;
       case 'wallJump':
-        this.tone(260, 0.14, 'triangle', 0.08, 780);
+        this.tone(250, 0.12, 'triangle', 0.07, 740);
         break;
       case 'dash':
-        this.tone(880, 0.16, 'sawtooth', 0.04, 180);
+        this.noise(0.11, 0.05, 0, 1400);
+        this.tone(720, 0.13, 'sawtooth', 0.035, 170);
         break;
       case 'spring':
-        this.tone(220, 0.25, 'triangle', 0.09, 990);
+        this.tone(220, 0.22, 'triangle', 0.08, 920);
         break;
-      case 'stomp':
-        this.tone(520, 0.08, 'square', 0.06, 260);
+      case 'slash':
+        this.noise(0.07, 0.055, 0, 1800);
+        this.tone(460, 0.07, 'triangle', 0.045, 190);
         break;
-      case 'pop':
-        this.tone(700, 0.1, 'sine', 0.08, 1400);
+      case 'slashHeavy':
+        this.noise(0.11, 0.07, 0, 1200);
+        this.tone(320, 0.12, 'sawtooth', 0.055, 120);
         break;
-      case 'death':
-        this.tone(480, 0.5, 'sawtooth', 0.06, 60);
+      case 'hit':
+        this.tone(190, 0.07, 'square', 0.06, 95);
+        this.noise(0.05, 0.05, 0, 700);
         break;
-      case 'collect':
-        this.tone(988, 0.08, 'square', 0.05);
-        this.tone(1319, 0.12, 'square', 0.05, undefined, 0.07);
+      case 'crit':
+        this.tone(540, 0.06, 'square', 0.07, 980);
+        this.tone(240, 0.12, 'sawtooth', 0.07, 80, 0.03);
+        this.noise(0.08, 0.065, 0, 1600);
         break;
-      case 'crystal':
-        this.tone(1175, 0.1, 'sine', 0.07);
-        this.tone(1568, 0.16, 'sine', 0.06, undefined, 0.05);
+      case 'kill':
+        this.tone(360, 0.08, 'square', 0.06, 680);
+        this.tone(520, 0.11, 'triangle', 0.06, 980, 0.05);
         break;
-      case 'checkpoint':
-        this.tone(660, 0.12, 'triangle', 0.07);
-        this.tone(880, 0.18, 'triangle', 0.07, undefined, 0.09);
+      case 'torchThrow':
+        this.noise(0.09, 0.045, 0, 1100);
+        this.tone(380, 0.1, 'triangle', 0.045, 620);
         break;
-      case 'flower':
-        this.tone(523, 0.14, 'triangle', 0.08);
-        this.tone(659, 0.14, 'triangle', 0.08, undefined, 0.1);
-        this.tone(784, 0.22, 'triangle', 0.08, undefined, 0.2);
+      case 'torchStick':
+        this.tone(210, 0.06, 'square', 0.04, 120);
+        this.noise(0.06, 0.035, 0.02, 2200);
+        break;
+      case 'mine':
+        this.tone(1180, 0.05, 'triangle', 0.055, 780);
+        this.tone(1620, 0.04, 'sine', 0.04, 1200, 0.01);
+        break;
+      case 'oreBreak':
+        this.tone(880, 0.08, 'triangle', 0.06, 1320);
+        this.tone(1320, 0.12, 'sine', 0.06, 1760, 0.05);
+        this.noise(0.1, 0.05, 0, 900);
+        break;
+      case 'coin':
+        this.tone(1046, 0.06, 'square', 0.04);
+        this.tone(1568, 0.09, 'square', 0.04, undefined, 0.05);
+        break;
+      case 'loot':
+        this.tone(660, 0.07, 'triangle', 0.055, 990);
+        break;
+      case 'lootRare':
+        [587, 880, 1175].forEach((f, i) => this.tone(f, 0.14, 'triangle', 0.065, undefined, i * 0.07));
+        break;
+      case 'lootLegendary':
+        [523, 659, 784, 1046, 1318].forEach((f, i) =>
+          this.tone(f, 0.22, 'triangle', 0.08, undefined, i * 0.08)
+        );
+        break;
+      case 'chest':
+        this.tone(240, 0.08, 'square', 0.06, 340);
+        [523, 659, 784, 1046].forEach((f, i) =>
+          this.tone(f, 0.16, 'triangle', 0.07, undefined, 0.08 + i * 0.07)
+        );
+        break;
+      case 'hurt':
+        this.tone(260, 0.16, 'sawtooth', 0.075, 85);
+        this.noise(0.09, 0.06, 0, 500);
+        break;
+      case 'heal':
+        [440, 554, 659, 880].forEach((f, i) =>
+          this.tone(f, 0.14, 'sine', 0.065, undefined, i * 0.06)
+        );
+        break;
+      case 'levelUp':
+        [440, 554, 659, 880, 1109, 1318].forEach((f, i) =>
+          this.tone(f, 0.2, 'triangle', 0.08, undefined, i * 0.075)
+        );
+        break;
+      case 'skill':
+        this.tone(587, 0.1, 'triangle', 0.07);
+        this.tone(880, 0.18, 'triangle', 0.07, undefined, 0.08);
+        break;
+      case 'stairs':
+        [440, 370, 330, 262].forEach((f, i) =>
+          this.tone(f, 0.14, 'triangle', 0.065, undefined, i * 0.07)
+        );
         break;
       case 'break':
-        this.tone(160, 0.2, 'square', 0.08, 60);
+        this.tone(160, 0.16, 'square', 0.065, 60);
+        this.noise(0.08, 0.05, 0, 650);
         break;
       case 'crush':
-        this.tone(90, 0.3, 'triangle', 0.14, 40);
+        this.tone(95, 0.28, 'triangle', 0.12, 40);
+        this.noise(0.14, 0.07, 0, 350);
         break;
-      case 'seek':
-        this.tone(200, 0.2, 'sawtooth', 0.04, 500);
+      case 'spell':
+        this.tone(620, 0.12, 'sine', 0.05, 280);
         break;
-      case 'clear':
-        [523, 659, 784, 1047].forEach((f, i) => this.tone(f, 0.22, 'triangle', 0.08, undefined, i * 0.12));
-        break;
-      case 'thorn':
-        this.tone(640, 0.06, 'square', 0.03, 300);
+      case 'death':
+        this.tone(420, 0.55, 'sawtooth', 0.075, 55);
         break;
     }
   }
