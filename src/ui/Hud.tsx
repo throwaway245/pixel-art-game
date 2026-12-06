@@ -1,6 +1,7 @@
 import { useEffect, useState, type RefObject } from 'react';
 import type { HudState } from '../game/engine';
 import { keyLabel } from '../game/input';
+import { getMineDifficulty } from '../game/rpg';
 import { Bar, C, PixelIcon, fs, u, type Screen, type Toast } from './ui';
 
 // Remembers the last floor announced so the banner only plays when the floor actually changes.
@@ -239,6 +240,7 @@ export function Hud({
             style={{ gap: u(1.4), fontSize: fs(1.85), color: hud.floorCleared ? C.green : 'rgba(218, 208, 232, 0.72)', marginTop: u(0.9) }}
           >
             <span style={{ color: 'rgba(255, 210, 125, 0.82)' }}>D{hud.depth}</span>
+            <span style={{ color: getMineDifficulty(hud.difficulty).color }}>{hud.difficultyName.toUpperCase()}</span>
             <span className="flex items-center" style={{ gap: u(0.5) }}>
               <PixelIcon name={hud.floorCleared ? 'check' : 'skull'} scale={0.5} />
               {hud.floorCleared ? 'CLEAR' : hud.enemiesAlive}

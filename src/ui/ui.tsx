@@ -11,7 +11,7 @@ export const u = (n: number) => `calc(var(--u) * ${n})`;
  */
 export const fs = (n: number) => `calc(max(1px, round(nearest, calc(var(--u) * ${(n * 0.2).toFixed(3)} + 0.12px), 1px)) * 8)`;
 
-export type Screen = 'title' | 'play' | 'pause' | 'bag' | 'skills' | 'lift' | 'map' | 'contracts' | 'settings';
+export type Screen = 'title' | 'play' | 'pause' | 'bag' | 'skills' | 'lift' | 'difficulty' | 'map' | 'contracts' | 'settings';
 
 export interface Toast {
   id: number;

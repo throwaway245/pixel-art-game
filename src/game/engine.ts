@@ -17,7 +17,9 @@ import {
 } from './constants';
 import {
   generateFloor,
+  BOSS_ARCHETYPES,
   type BiomeTheme,
+  type BossKind,
   type EliteAffix,
   type EnemyKind,
   type GeneratedFloor,
@@ -30,6 +32,7 @@ import {
   BAT_DOWN,
   BAT_HANG,
   BAT_UP,
+  BOSS_ART,
   CHEST_CLOSED,
   CHEST_OPEN,
   CHEST_PAL,
@@ -84,6 +87,9 @@ import {
   computeStats,
   generateItem,
   getUpgradeCost,
+  getMaxMineDifficulty,
+  getGearPowerRating,
+  getMineDifficulty,
   itemPowerScore,
   loadRpgState,
   resetRpgSave,
@@ -92,6 +98,7 @@ import {
   spentSkillPoints,
   xpForLevel,
   type DerivedStats,
+  type MineDifficultyId,
   type EquipSlot,
   type LootItem,
   type RpgState,
@@ -110,7 +117,7 @@ import { MOOD_BY_BIOME, Music } from './music';
 import { drawIcon } from './icons';
 import { loadSettings, saveSettings, type Settings } from './settings';
 
-export type UiModalRequest = 'forge' | 'skills' | 'lift' | 'bag' | 'map' | 'contracts' | 'pause' | null;
+export type UiModalRequest = 'forge' | 'skills' | 'lift' | 'bag' | 'map' | 'contracts' | 'difficulty' | 'pause' | null;
 
 /** One-shot message for the React HUD (toasts). */
 export interface GameEvent {
@@ -286,6 +293,8 @@ interface Enemy extends Body {
   alerted: boolean;
   elite?: EliteAffix;
   isBoss?: boolean;
+  bossKind?: BossKind;
+  bossLandingAttack?: boolean;
   name: string;
   dead: boolean;
   /** Frames left before a telegraphed attack fires (0 = idle). */
@@ -365,6 +374,10 @@ interface ShockRing {
 
 export interface HudState {
   depth: number;
+  difficulty: MineDifficultyId;
+  difficultyName: string;
+  gearRating: number;
+  maxDifficulty: MineDifficultyId;
   floorName: string;
   subtitle: string;
   hp: number;
@@ -819,6 +832,7 @@ export class Game {
   // RPG Persistent State
   private rpg: RpgState;
   private stats: DerivedStats;
+  private mineDifficulty: MineDifficultyId = 1;
   private newBagCount = 0;
   private modalRequest: UiModalRequest = null;
 
@@ -917,6 +931,7 @@ export class Game {
   private drips: WaterDrip[] = [];
   private dissolveTiles: DissolveTile[] = [];
   private secretRooms: SecretRoom[] = [];
+  private secretCells: { tx: number; ty: number; ch: string }[][] = [];
   private secretMask: Uint8Array = new Uint8Array(0);
   private secretTileOwner: Int16Array = new Int16Array(0);
   private secretAlpha: Float32Array = new Float32Array(0);
@@ -1416,8 +1431,13 @@ export class Game {
 
   // ----- Floor Generation & Loading ----------------------------------------
 
-  enterDepth(depth: number) {
+  enterDepth(depth: number, requestedDifficulty?: MineDifficultyId) {
     const d = Math.max(0, depth);
+    if (d > 0) {
+      const maxDifficulty = getMaxMineDifficulty(this.rpg, this.stats);
+      const requested = requestedDifficulty ?? this.mineDifficulty;
+      this.mineDifficulty = Math.min(maxDifficulty, Math.max(0, Math.floor(requested))) as MineDifficultyId;
+    }
     // Half of the torches still burning on the previous floor are recovered.
     if (this.torches.length) {
       this.rpg.torches = Math.min(this.stats.maxTorches, this.rpg.torches + Math.floor(this.torches.length / 2));
@@ -1433,6 +1453,26 @@ export class Game {
     this.backwall = this.floor.backwall;
     this.lh = this.grid.length;
     this.lw = this.grid[0].length;
+    this.secretRooms = this.floor.secrets.map((s) => ({ ...s, discovered: false }));
+    this.secretMask = new Uint8Array(this.lw * this.lh);
+    this.secretTileOwner = new Int16Array(this.lw * this.lh).fill(-1);
+    this.secretAlpha = new Float32Array(this.secretRooms.length);
+    this.secretCells = this.secretRooms.map(() => []);
+    for (let si = 0; si < this.secretRooms.length; si++) {
+      const sr = this.secretRooms[si];
+      for (let ty = sr.ty; ty < sr.ty + sr.th; ty++) {
+        if (ty < 0 || ty >= this.lh) continue;
+        const rowOffset = ty * this.lw;
+        for (let tx = sr.tx; tx < sr.tx + sr.tw; tx++) {
+          if (tx < 0 || tx >= this.lw) continue;
+          const idx = rowOffset + tx;
+          this.secretMask[idx] = 1;
+          this.secretTileOwner[idx] = si;
+          this.secretCells[si].push({ tx, ty, ch: this.grid[ty][tx] });
+          this.grid[ty][tx] = sr.coverTile ?? '#';
+        }
+      }
+    }
     this.revealed = new Uint8Array(this.lw * this.lh);
     this.opaqueGrid = new Uint8Array(this.lw * this.lh);
     this.solidGrid = new Uint8Array(this.lw * this.lh);
@@ -1517,26 +1557,10 @@ export class Game {
     }
     this.spawnPt = { ...spawn };
 
-    // Initialize secret-room shroud masks & discovery fade state
-    this.secretRooms = this.floor.secrets.map((s) => ({ ...s, discovered: false }));
-    this.secretMask = new Uint8Array(this.lw * this.lh);
-    this.secretTileOwner = new Int16Array(this.lw * this.lh).fill(-1);
-    this.secretAlpha = new Float32Array(this.secretRooms.length);
+    // Clear transient state after the hidden terrain mask has been built.
     this.secretWallDamage.clear();
     this.usedShrines.clear();
     this.dissolveTiles = [];
-    for (let si = 0; si < this.secretRooms.length; si++) {
-      const sr = this.secretRooms[si];
-      for (let ty = sr.ty; ty < sr.ty + sr.th; ty++) {
-        if (ty < 0 || ty >= this.lh) continue;
-        const ro = ty * this.lw;
-        for (let tx = sr.tx; tx < sr.tx + sr.tw; tx++) {
-          if (tx < 0 || tx >= this.lw) continue;
-          this.secretMask[ro + tx] = 1;
-          this.secretTileOwner[ro + tx] = si;
-        }
-      }
-    }
 
     // Initialize room isolation & smooth fog-of-war arrays for procedural depths
     const numRooms = this.floor.rooms.length;
@@ -1577,7 +1601,7 @@ export class Game {
     }
 
     for (const es of this.floor.enemies) {
-      this.enemies.push(this.createEnemy(es.kind, es.tx, es.ty, d, es.elite, es.isBoss));
+      this.enemies.push(this.createEnemy(es.kind, es.tx, es.ty, d, es.elite, es.isBoss, es.bossKind));
     }
     this.totalFloorEnemies = this.enemies.length;
 
@@ -1646,12 +1670,17 @@ export class Game {
     ty: number,
     depth: number,
     elite?: EliteAffix,
-    isBoss?: boolean
+    isBoss?: boolean,
+    bossKind?: BossKind
   ): Enemy {
     const effDepth = Math.max(1, depth);
     const scale = Math.pow(1.32, effDepth - 1);
     const eliteMult = isBoss ? 4.2 : elite ? 2.2 : 1.0;
     const dmgMult = isBoss ? 1.75 : elite ? 1.35 : 1.0;
+    const bossSpec = bossKind ? BOSS_ARCHETYPES.find((boss) => boss.id === bossKind) : undefined;
+    const difficulty = depth > 0 ? getMineDifficulty(this.mineDifficulty) : null;
+    const enemyMultiplier = difficulty?.enemyMultiplier ?? 1;
+    const rewardMultiplier = difficulty?.rewardMultiplier ?? 1;
 
     let w = 8;
     let h = 7;
@@ -1660,7 +1689,14 @@ export class Game {
     let baseXp = 14;
     let baseName = 'Cave Slime';
 
-    switch (kind) {
+    if (bossSpec) {
+      w = bossSpec.width;
+      h = bossSpec.height;
+      baseHp = bossSpec.baseHp;
+      baseAtk = bossSpec.baseAtk;
+      baseXp = bossSpec.baseXp;
+      baseName = bossSpec.name;
+    } else switch (kind) {
       case 'slime':
         w = 8;
         h = 7;
@@ -1716,9 +1752,10 @@ export class Game {
       : '';
 
     const x = tx * TILE;
-    const y = kind === 'bat' ? ty * TILE : (ty + 1) * TILE - h;
+    const isFlyingBoss = bossKind === 'prism-seer' || bossKind === 'rift-wing';
+    const y = isFlyingBoss ? (ty - 4) * TILE : kind === 'bat' && !isBoss ? ty * TILE : (ty + 1) * TILE - h;
 
-    const maxHp = Math.round(baseHp * scale * eliteMult);
+    const maxHp = Math.round(baseHp * scale * eliteMult * enemyMultiplier);
     return {
       id: this.nextEnemyId++,
       kind,
@@ -1735,8 +1772,8 @@ export class Game {
       dir: hash(tx, ty) < 0.5 ? -1 : 1,
       hp: maxHp,
       maxHp,
-      atk: Math.round(baseAtk * Math.pow(1.2, effDepth - 1) * dmgMult),
-      xp: Math.round(baseXp * Math.pow(1.25, effDepth - 1) * (isBoss ? 4.5 : elite ? 2.4 : 1)),
+      atk: Math.round(baseAtk * Math.pow(1.2, effDepth - 1) * dmgMult * enemyMultiplier),
+      xp: Math.round(baseXp * Math.pow(1.25, effDepth - 1) * (isBoss ? 4.5 : elite ? 2.4 : 1) * rewardMultiplier),
       t: Math.floor(hash(tx, ty) * 120),
       cool: 30,
       hurtFlash: 0,
@@ -1745,6 +1782,8 @@ export class Game {
       alerted: false,
       elite,
       isBoss,
+      bossKind,
+      bossLandingAttack: false,
       name: `${prefix}${baseName}`,
       dead: false,
       windup: 0,
@@ -1777,9 +1816,11 @@ export class Game {
     }
     let secFound = 0;
     for (let i = 0; i < this.secretRooms.length; i++) if (this.secretRooms[i].discovered) secFound++;
+    const gearRating = getGearPowerRating(this.rpg, this.stats);
+    const maxDifficulty = getMaxMineDifficulty(this.rpg, this.stats);
     const fpsPart = this.settings.showFps ? `|${Math.round(this.fpsEma)}|${this.frameMsEma.toFixed(1)}` : '';
     const sig =
-      `${this.floor.depth}|${Math.ceil(this.p.hp)}|${this.stats.maxHp}|${this.p.dashesLeft}|${this.stats.maxDashes}|` +
+      `${this.floor.depth}|${this.mineDifficulty}|${gearRating}|${maxDifficulty}|${Math.ceil(this.p.hp)}|${this.stats.maxHp}|${this.p.dashesLeft}|${this.stats.maxDashes}|` +
       `${this.rpg.xp}|${this.rpg.level}|${this.rpg.skillPoints}|${this.rpg.gold}|${this.rpg.torches}|${this.stats.maxTorches}|` +
       `${this.rpg.flasks}|${this.stats.maxFlasks}|${this.p.combo}|${alive}|${boss ? Math.ceil(boss.hp) : -1}|` +
       `${this.nearHearth ? 1 : 0}${this.p.midasHasteTimer > 0 ? 1 : 0}${this.p.rushTimer > 0 ? 1 : 0}` +
@@ -1805,8 +1846,13 @@ export class Game {
   }
 
   private buildHud(boss: Enemy | null, alive: number): HudState {
+    const difficulty = getMineDifficulty(this.mineDifficulty);
     return {
       depth: this.floor.depth,
+      difficulty: this.mineDifficulty,
+      difficultyName: difficulty.name,
+      gearRating: getGearPowerRating(this.rpg, this.stats),
+      maxDifficulty: getMaxMineDifficulty(this.rpg, this.stats),
       floorName: this.floor.name,
       subtitle: this.floor.subtitle,
       hp: Math.max(0, Math.ceil(this.p.hp)),
@@ -2042,17 +2088,17 @@ export class Game {
       this.activeRoomId = nextId;
       this.camTransition = true;
       if (this.roomVisObj) this.roomVisObj.activeId = nextId;
+      this.prepareRoomEntry(nextId);
 
       if (this.roomVisited[nextId] === 0) {
         this.roomVisited[nextId] = 1;
-        this.roomEntryGrace = 18; // fair reaction moment before hidden monsters lunge
         const rm = this.floor.rooms[nextId];
         if (rm.role === 'boss') {
-          const bossAlive = this.enemies.some(
+          const boss = this.enemies.find(
             (e) => !e.dead && e.isBoss && this.roomIdAtWorld(e.x + e.w * 0.5, e.y + e.h * 0.5) === nextId
           );
-          if (bossAlive) {
-            this.pushEvent('DREADVAULT CHAMBER — WARDEN AWAKENS!', '#ff5277', 'crown');
+          if (boss) {
+            this.pushEvent(`${boss.name.toUpperCase()} AWAKENS`, '#ff5277', 'crown');
           }
         } else if (rm.role === 'dungeon') {
           this.pushEvent('ANCIENT VAULT DISCOVERED', '#cf6eff', 'star');
@@ -2071,6 +2117,55 @@ export class Game {
       } else if (a > 0) {
         this.roomAlpha[i] = a > 0.09 ? a - 0.09 : 0;
       }
+    }
+  }
+
+  private prepareRoomEntry(roomId: number) {
+    this.roomEntryGrace = Math.max(this.roomEntryGrace, 54);
+    const room = this.floor.rooms[roomId];
+    if (!room) return;
+    const pcx = this.p.x + this.p.w * 0.5;
+    const pcy = this.p.y + this.p.h * 0.5;
+
+    for (const enemy of this.enemies) {
+      if (enemy.dead || this.roomIdAtWorld(enemy.x + enemy.w * 0.5, enemy.y + enemy.h * 0.5) !== roomId) continue;
+      enemy.alerted = false;
+      enemy.alertT = 0;
+      enemy.windup = 0;
+      enemy.cool = Math.max(enemy.cool, 42);
+      if (overlaps(this.p, enemy) || Math.hypot(enemy.x + enemy.w * 0.5 - pcx, enemy.y + enemy.h * 0.5 - pcy) < 28) {
+        this.moveEnemyAwayFromEntry(enemy, roomId, pcx, pcy);
+      }
+    }
+
+    // Enemy shots cannot follow the player through a doorway into a fresh room.
+    this.projectiles = this.projectiles.filter((projectile) => projectile.friendly);
+  }
+
+  private moveEnemyAwayFromEntry(enemy: Enemy, roomId: number, pcx: number, pcy: number) {
+    const room = this.floor.rooms[roomId];
+    if (!room) return;
+    const flying = enemy.bossKind === 'prism-seer' || enemy.bossKind === 'rift-wing' || (enemy.kind === 'bat' && !enemy.isBoss);
+    const y = flying ? (room.ty + 6) * TILE : (room.ty + room.th - 6) * TILE - enemy.h;
+    const minX = (room.tx + 5) * TILE;
+    const maxX = (room.tx + room.tw - 5) * TILE - enemy.w;
+    let best: { x: number; distance: number } | null = null;
+
+    for (let x = minX; x <= maxX; x += TILE * 2) {
+      if (this.solidAt(x, y, enemy.w, enemy.h)) continue;
+      if (!flying && !this.solidAt(x, y + enemy.h, enemy.w, 1, true, y + enemy.h)) continue;
+      const candidate = { x, y, w: enemy.w, h: enemy.h };
+      if (this.enemies.some((other) => other !== enemy && !other.dead && overlaps(candidate, other))) continue;
+      const distance = Math.hypot(x + enemy.w * 0.5 - pcx, y + enemy.h * 0.5 - pcy);
+      if (distance > 48 && (!best || distance > best.distance)) best = { x, distance };
+    }
+
+    if (best) {
+      enemy.x = best.x;
+      enemy.y = y;
+      enemy.vx = 0;
+      enemy.vy = 0;
+      enemy.bossLandingAttack = false;
     }
   }
 
@@ -2095,16 +2190,16 @@ export class Game {
     const sr = this.secretRooms[id];
     if (!sr || sr.discovered) return;
     sr.discovered = true;
-    for (let ty = sr.ty; ty < sr.ty + sr.th; ty++) {
-      if (ty < 0 || ty >= this.lh) continue;
-      const ro = ty * this.lw;
-      for (let tx = sr.tx; tx < sr.tx + sr.tw; tx++) {
-        if (tx < 0 || tx >= this.lw) continue;
-        this.secretMask[ro + tx] = 0;
-        this.revealed[ro + tx] = 1;
-      }
+    const cells = this.secretCells[id] ?? [];
+    for (const cell of cells) {
+      const idx = cell.ty * this.lw + cell.tx;
+      this.grid[cell.ty][cell.tx] = cell.ch;
+      this.secretMask[idx] = 0;
+      this.revealed[idx] = 1;
+      this.registerSecretTile(cell.tx, cell.ty, cell.ch);
     }
     this.opaqueVersion++;
+    this.redrawTileRegion(sr.tx - 1, sr.ty - 1, sr.tw + 2, sr.th + 2);
     this.rpg.secretsFound = (this.rpg.secretsFound ?? 0) + 1;
     saveRpgState(this.rpg);
 
@@ -2113,9 +2208,46 @@ export class Game {
     this.sfx.play('secret');
     this.rings.push({ x: cx, y: cy, r: 4, maxR: 28, color: '#ffe066', life: 22, maxLife: 22 });
     this.burst(cx, cy, 18, '#ffe066', 1.4, -0.015, 1, true);
-    const bonusXp = Math.round(14 + Math.max(1, this.floor.depth) * 10);
+    const rewardMultiplier = this.floor.depth > 0 ? getMineDifficulty(this.mineDifficulty).rewardMultiplier : 1;
+    const bonusXp = Math.round((14 + Math.max(1, this.floor.depth) * 10) * rewardMultiplier);
     this.gainXp(bonusXp);
     this.pushEvent(`SECRET: ${sr.name}`, '#ffe066', 'star');
+  }
+
+  private registerSecretTile(tx: number, ty: number, ch: string) {
+    const key = ty * this.lw + tx;
+    const wx = tx * TILE;
+    const wy = ty * TILE;
+    const rid = this.roomIdAtTile(tx, ty);
+
+    if (ch === 't') {
+      this.staticTorches.push({ x: wx + 4, y: wy + 3, seed: hash(tx, ty) * 100, roomId: rid, cacheKey: key + 1 });
+      this.animTiles.push({ tx, ty, ch, key, roomId: rid });
+    } else if (ch === 'm') {
+      this.shrooms.push({ x: wx + 4, y: wy + 5, seed: hash(tx, ty) * 100, roomId: rid });
+    } else if (ch === 'E') {
+      this.exits.push({ tx, ty });
+      this.animTiles.push({ tx, ty, ch, key, roomId: rid });
+      this.markerTiles.push({ tx, ty, ch, icon: 'stairs', roomId: rid });
+      this.specialLights.push({ tx, ty, wx: wx + 4, wy: wy + 4, ch, roomId: rid, cacheKey: 50000 + key });
+    } else if (ch === 'F' || ch === 'K' || ch === 'U' || ch === 'L' || ch === 'R') {
+      this.animTiles.push({ tx, ty, ch, key, roomId: rid });
+      if (MARKER_ICONS[ch]) this.markerTiles.push({ tx, ty, ch, icon: MARKER_ICONS[ch], roomId: rid });
+      this.specialLights.push({ tx, ty, wx: wx + 4, wy: wy + 4, ch, roomId: rid, cacheKey: 50000 + key });
+    } else if (ch === 'A' || ch === 'C' || ch === 'B' || ch === 'P' || ch === 'b' || ch === 'c') {
+      this.animTiles.push({ tx, ty, ch, key, roomId: rid });
+      if (MARKER_ICONS[ch]) this.markerTiles.push({ tx, ty, ch, icon: MARKER_ICONS[ch], roomId: rid });
+    } else if (ORE_MAP[ch]) {
+      this.oreTiles.push({ tx, ty, key, roomId: rid });
+      if (ch === '4' || ch === '5' || ch === '6') {
+        this.specialLights.push({ tx, ty, wx: wx + 4, wy: wy + 4, ch, roomId: rid, cacheKey: 50000 + key });
+      }
+    }
+
+    const isFakeWall = ch === 'h' || ch === 'H';
+    const isCrackedWall = ch === 'w' || ch === 'W';
+    this.opaqueGrid[key] = ch === '#' || ch === 'D' || ch === 'c' || isCrackedWall || isFakeWall || Boolean(ORE_MAP[ch]) ? 1 : 0;
+    this.solidGrid[key] = ch === '#' || ch === 'D' || ch === 'c' || isCrackedWall || ch === 'B' || ch === 'b' || Boolean(ORE_MAP[ch]) ? 1 : 0;
   }
 
   private checkSecretAdjacent(tx: number, ty: number) {
@@ -2503,12 +2635,13 @@ export class Game {
     this.floorCleared = true;
     this.rpg.floorsCleared++;
     const d = this.floor.depth;
-    const bonus = Math.round((20 + d * 14) * this.stats.goldMult);
+    const rewardMultiplier = getMineDifficulty(this.mineDifficulty).rewardMultiplier;
+    const bonus = Math.round((20 + d * 14) * this.stats.goldMult * rewardMultiplier);
     this.rpg.gold += bonus;
     this.pushEvent(`DEPTH ${d} CLEARED! +${bonus}G`, '#63e683', 'check');
     this.sfx.play('levelUp');
     this.contractEvent({ type: 'clear' });
-    this.gainXp(Math.round(12 + d * 8));
+    this.gainXp(Math.round((12 + d * 8) * rewardMultiplier));
   }
 
   private tickWorldTimers() {
@@ -3471,10 +3604,10 @@ export class Game {
           }
         } else if (ch === 'E') {
           const nextD = this.floor.depth + 1;
-          this.interactPrompt = `${ek} DELVE TO DEPTH ${nextD}`;
+          this.interactPrompt = `${ek} CHOOSE THREAT & DESCEND TO DEPTH ${nextD}`;
           if (pressedE) {
             this.sfx.play('stairs');
-            this.enterDepth(nextD);
+            this.modalRequest = 'difficulty';
             return;
           }
         } else if (ch === 'U') {
@@ -3538,20 +3671,24 @@ export class Game {
     this.burst(wx, wy, 22, '#ffd23f', 2.4, 0.05, 1, true);
 
     const effDepth = Math.max(1, this.floor.depth);
+    const rewardMultiplier = this.floor.depth > 0 ? getMineDifficulty(this.mineDifficulty).rewardMultiplier : 1;
     const coins = Math.round(
-      (c.tier === 'boss' ? 45 : c.tier === 'dungeon' ? 24 : 12) * effDepth * this.stats.goldMult
+      (c.tier === 'boss' ? 45 : c.tier === 'dungeon' ? 24 : 12) * effDepth * this.stats.goldMult * rewardMultiplier
     );
     for (let i = 0; i < 5; i++) {
       this.spawnDrop(wx, wy, 'coin', Math.max(2, Math.round(coins / 5)));
     }
     this.spawnDrop(wx, wy, 'torch', c.tier === 'boss' ? 4 : 2);
 
-    const itemCount = c.tier === 'boss' ? 3 : c.tier === 'dungeon' ? 2 : 1;
-    const boost = c.tier === 'boss' ? 1.6 : c.tier === 'dungeon' ? 0.75 : 0.25;
+    const baseItemCount = c.tier === 'boss' ? 3 : c.tier === 'dungeon' ? 2 : 1;
+    const extraItem = rewardMultiplier >= 1.9 ? 1 : rewardMultiplier < 0.9 ? -1 : 0;
+    const itemCount = Math.max(1, baseItemCount + extraItem);
+    const baseBoost = c.tier === 'boss' ? 1.6 : c.tier === 'dungeon' ? 0.75 : 0.25;
+    const boost = Math.max(0, baseBoost + (rewardMultiplier - 1) * 0.55);
     for (let i = 0; i < itemCount; i++) {
       const forcedMinRarity =
-        c.tier === 'boss' && i === 0
-          ? Math.random() < 0.35
+        c.tier === 'boss' && i === 0 && rewardMultiplier >= 1
+          ? Math.random() < 0.35 + Math.min(0.3, (rewardMultiplier - 1) * 0.18)
             ? 'legendary'
             : 'epic'
           : undefined;
@@ -3731,6 +3868,7 @@ export class Game {
         }
       } else if (
         p.state !== 'dead' &&
+        this.roomEntryGrace <= 0 &&
         overlaps(p, { x: pr.x - pr.radius, y: pr.y - pr.radius, w: pr.radius * 2, h: pr.radius * 2 })
       ) {
         this.hurtPlayer(pr.dmg, pr.x);
@@ -3817,9 +3955,13 @@ export class Game {
         if (e.alerted) e.alertT = 40;
       }
 
-      const spdMult = e.elite === 'frenzied' ? 1.45 : 1.0;
+      const difficultySpeed = this.floor.depth > 0 ? 0.88 + (getMineDifficulty(this.mineDifficulty).enemyMultiplier - 1) * 0.18 : 1;
+      const spdMult = (e.elite === 'frenzied' ? 1.45 : 1.0) * difficultySpeed;
 
-      switch (e.kind) {
+      if (e.isBoss && e.bossKind) {
+        this.updateBossAI(e, pcx, pcy, dx, dist, sameRoom);
+      } else {
+        switch (e.kind) {
         case 'slime': {
           e.vy = Math.min(e.vy + PHYS.gravity, 4);
           const grounded = this.solidAt(e.x, e.y + e.h, e.w, 1, true, e.y + e.h);
@@ -4005,15 +4147,172 @@ export class Game {
           }
           break;
         }
+        }
       }
 
       // Contact damage to player
-      if (p.state !== 'dead' && p.invuln <= 0 && overlaps(p, e)) {
+      if (p.state !== 'dead' && p.invuln <= 0 && this.roomEntryGrace <= 0 && sameRoom && overlaps(p, e)) {
         this.hurtPlayer(e.atk, ecx, e);
         if (e.elite === 'vampiric') {
           e.hp = Math.min(e.maxHp, e.hp + Math.round(e.maxHp * 0.08));
         }
       }
+    }
+  }
+
+  private updateBossAI(e: Enemy, pcx: number, pcy: number, dx: number, dist: number, sameRoom: boolean) {
+    if (!e.bossKind) return;
+    const flying = e.bossKind === 'prism-seer' || e.bossKind === 'rift-wing';
+    const enrage = e.hp / Math.max(1, e.maxHp) < 0.45;
+    const difficulty = getMineDifficulty(this.mineDifficulty).enemyMultiplier;
+    const stride = (0.92 + (difficulty - 1) * 0.2) * (enrage ? 1.2 : 1);
+
+    if (e.windup > 0) {
+      e.windup--;
+      e.vx *= flying ? 0.65 : 0.72;
+      if (flying) e.vy *= 0.7;
+      if (e.windup === 0) this.releaseBossAttack(e, pcx, pcy);
+    } else if (e.alerted) {
+      e.dir = Math.sign(dx || 1);
+      if (flying) {
+        const preferred = e.bossKind === 'prism-seer' ? 96 : 74;
+        const moveDir = dist < preferred ? -e.dir : dist > preferred + 42 ? e.dir : 0;
+        const targetY = pcy - (e.bossKind === 'prism-seer' ? 32 : 18);
+        e.vx = approach(e.vx, moveDir * 1.05 * stride, 0.1);
+        e.vy = approach(e.vy, clamp((targetY - (e.y + e.h * 0.5)) * 0.02, -1.65, 1.65), 0.08);
+      } else {
+        e.vx = approach(e.vx, e.dir * 0.58 * stride, 0.085);
+      }
+    } else {
+      e.vx *= 0.82;
+      if (flying) e.vy = approach(e.vy, -0.15, 0.035);
+    }
+
+    if (flying) {
+      if (this.moveX(e, e.vx)) e.vx *= -0.65;
+      if (this.moveY(e, e.vy, false)) e.vy *= -0.65;
+    } else {
+      e.vy = Math.min(e.vy + PHYS.gravity, 4.5);
+      const grounded = this.solidAt(e.x, e.y + e.h, e.w, 1, true, e.y + e.h);
+      const prevVy = e.vy;
+      if (this.moveX(e, e.vx) && grounded) e.vy = -2.7;
+      if (this.moveY(e, e.vy, true)) {
+        if (prevVy > 2.6 && e.bossLandingAttack && sameRoom) this.bossLandingBurst(e);
+        e.vy = 0;
+      }
+    }
+
+    const attackRange = flying ? 230 : 205;
+    if (e.alerted && e.windup === 0 && e.cool <= 0 && dist < attackRange) {
+      e.windup = enrage ? 15 : 23;
+      e.cool = Math.round((enrage ? 66 : 98) / (0.84 + (difficulty - 1) * 0.42));
+      e.vx *= 0.35;
+      if (!flying) e.vy = Math.min(e.vy, 0);
+    }
+  }
+
+  private releaseBossAttack(e: Enemy, targetX: number, targetY: number) {
+    if (!e.bossKind) return;
+    const cx = e.x + e.w * 0.5;
+    const cy = e.y + e.h * 0.52;
+    const angle = Math.atan2(targetY - cy, targetX - cx);
+    e.bossLandingAttack = false;
+
+    switch (e.bossKind) {
+      case 'granite-sentinel':
+        e.vy = -4.25;
+        e.vx = e.dir * 1.9;
+        e.bossLandingAttack = true;
+        this.sfx.play('crush');
+        break;
+      case 'ash-wyrm':
+        e.vy = 2.55;
+        e.vx = e.dir * 2.8;
+        e.bossLandingAttack = true;
+        this.launchBossFan(e, angle, 3, 0.28, '#ff713d', 2.35, 0.72);
+        this.sfx.play('spell');
+        break;
+      case 'ossuary-king':
+        e.vy = -1.15;
+        e.vx = e.dir * 3.25;
+        this.launchBossFan(e, angle, 3, 0.35, '#e7d5a5', 2.7, 0.68);
+        this.sfx.play('slashHeavy');
+        break;
+      case 'spore-matriarch':
+        e.vy = -3.35;
+        e.vx = e.dir * 1.55;
+        this.launchBossFan(e, angle - Math.PI * 0.5, 5, 0.82, '#a6f06c', 1.85, 0.62);
+        this.sfx.play('spell');
+        break;
+      case 'prism-seer':
+        this.launchBossFan(e, angle, 5, 0.78, '#5ceeff', 2.45, 0.7);
+        e.vx = -e.dir * 1.25;
+        e.vy = -0.75;
+        this.sfx.play('spell');
+        break;
+      case 'rift-wing':
+        this.launchBossFan(e, angle, 3, 0.46, '#c975ff', 2.95, 0.75);
+        e.vx = e.dir * 3.45;
+        e.vy = 0.8;
+        this.sfx.play('spell');
+        break;
+      case 'ironmaw':
+        e.vy = -0.6;
+        e.vx = e.dir * 4.15;
+        e.bossLandingAttack = true;
+        this.launchBossFan(e, angle, 3, 0.22, '#ff9b49', 2.15, 0.68);
+        this.sfx.play('crush');
+        break;
+      case 'thorn-hydra':
+        e.vy = -2.15;
+        e.vx = e.dir * 0.8;
+        this.launchBossFan(e, angle, 7, 0.94, '#72df88', 2.25, 0.58);
+        this.sfx.play('spell');
+        break;
+    }
+  }
+
+  private launchBossFan(e: Enemy, angle: number, count: number, spread: number, color: string, speed: number, damageMult: number) {
+    for (let i = 0; i < count; i++) {
+      const offset = count === 1 ? 0 : (i / (count - 1) - 0.5) * spread;
+      const shotAngle = angle + offset;
+      this.launchBossProjectile(e, Math.cos(shotAngle) * speed, Math.sin(shotAngle) * speed, color, damageMult);
+    }
+  }
+
+  private launchBossProjectile(e: Enemy, vx: number, vy: number, color: string, damageMult: number) {
+    const cyan = color === '#5ceeff';
+    const green = color === '#a6f06c' || color === '#72df88';
+    const purple = color === '#c975ff';
+    this.projectiles.push({
+      x: e.x + e.w * 0.5,
+      y: e.y + e.h * 0.48,
+      vx,
+      vy,
+      friendly: false,
+      dmg: Math.max(1, Math.round(e.atk * damageMult)),
+      life: 108,
+      radius: 3,
+      color,
+      light: cyan
+        ? { r: 0.28, g: 0.88, b: 1.2, rad: 34 }
+        : green
+          ? { r: 0.48, g: 1.1, b: 0.34, rad: 30 }
+          : purple
+            ? { r: 0.92, g: 0.34, b: 1.15, rad: 32 }
+            : { r: 1.15, g: 0.42, b: 0.18, rad: 30 },
+      hitIds: new Set(),
+    });
+  }
+
+  private bossLandingBurst(e: Enemy) {
+    e.bossLandingAttack = false;
+    this.sfx.play('crush');
+    this.shake = 7;
+    this.shakeMag = 1.7;
+    this.rings.push({ x: e.x + e.w * 0.5, y: e.y + e.h, r: 4, maxR: e.w + 20, color: e.bossKind === 'granite-sentinel' ? '#ffbe3d' : '#ff713d', life: 16, maxLife: 16 });
+    for (const direction of [-1, 1]) {
+      this.launchBossProjectile(e, direction * 2.5, -0.15, e.bossKind === 'granite-sentinel' ? '#ffbe3d' : '#ff713d', 0.78);
     }
   }
 
@@ -4109,17 +4408,18 @@ export class Game {
 
     // Loot fountain!
     const effDepth = Math.max(1, this.floor.depth);
-    const goldCount = e.isBoss ? 7 : e.elite ? 4 : 2;
-    const baseCoin = Math.max(2, Math.round((3 + effDepth * 2.5) * this.stats.goldMult * (e.elite === 'gilded' ? 2.5 : 1)));
+    const rewardMultiplier = this.floor.depth > 0 ? getMineDifficulty(this.mineDifficulty).rewardMultiplier : 1;
+    const goldCount = Math.max(1, (e.isBoss ? 7 : e.elite ? 4 : 2) + (rewardMultiplier >= 1.9 ? 2 : rewardMultiplier < 0.9 ? -2 : 0));
+    const baseCoin = Math.max(1, Math.round((3 + effDepth * 2.5) * this.stats.goldMult * rewardMultiplier * (e.elite === 'gilded' ? 2.5 : 1)));
     for (let i = 0; i < goldCount; i++) {
       this.spawnDrop(ecx, ecy, 'coin', baseCoin);
     }
 
-    if (Math.random() < 0.22) this.spawnDrop(ecx, ecy, 'torch', 2);
-    if (Math.random() < 0.14) this.spawnDrop(ecx, ecy, 'flask', 1);
+    if (Math.random() < 0.22 * rewardMultiplier) this.spawnDrop(ecx, ecy, 'torch', 2);
+    if (Math.random() < 0.14 * rewardMultiplier) this.spawnDrop(ecx, ecy, 'flask', 1);
 
     // Ore drop chance from rock/dungeon monsters
-    if (e.kind === 'golem' || e.elite || Math.random() < 0.24) {
+    if (e.isBoss || e.kind === 'golem' || e.elite || Math.random() < Math.min(0.72, 0.24 * rewardMultiplier)) {
       const mat: MaterialId =
         effDepth >= 4 && Math.random() < 0.35
           ? 'embercore'
@@ -4134,11 +4434,12 @@ export class Game {
     }
 
     // Equipment drop roll!
-    const dropChance = e.isBoss ? 1.0 : e.elite ? 0.85 : 0.28 + Math.min(0.25, this.stats.luckPct * 0.002);
+    const baseDropChance = e.elite ? 0.85 : 0.28 + Math.min(0.25, this.stats.luckPct * 0.002);
+    const dropChance = e.isBoss ? 1 : Math.min(0.98, baseDropChance * rewardMultiplier);
     if (Math.random() < dropChance) {
-      const count = e.isBoss ? 2 : 1;
+      const count = e.isBoss ? (rewardMultiplier >= 1.9 ? 3 : rewardMultiplier < 0.9 ? 1 : 2) : 1;
       for (let i = 0; i < count; i++) {
-        const boost = e.isBoss ? 1.4 : e.elite ? 0.65 : 0;
+        const boost = Math.max(0, (e.isBoss ? 1.4 : e.elite ? 0.65 : 0) + (rewardMultiplier - 1) * 0.55);
         const it = generateItem(effDepth, this.stats.luckPct, boost);
         this.spawnDrop(ecx, ecy, 'item', 1, undefined, it);
       }
@@ -5457,10 +5758,15 @@ export class Game {
 
   /** Update a 3x3 tile neighborhood on the cached tile layer when an ore vein is mined. */
   private redrawTilePatch(ctxTx: number, ctxTy: number) {
-    const x0 = Math.max(0, ctxTx - 1);
-    const x1 = Math.min(this.lw - 1, ctxTx + 1);
-    const y0 = Math.max(0, ctxTy - 1);
-    const y1 = Math.min(this.lh - 1, ctxTy + 1);
+    this.redrawTileRegion(ctxTx - 1, ctxTy - 1, 3, 3);
+  }
+
+  private redrawTileRegion(tileX: number, tileY: number, tileW: number, tileH: number) {
+    const x0 = Math.max(0, tileX);
+    const x1 = Math.min(this.lw - 1, tileX + tileW - 1);
+    const y0 = Math.max(0, tileY);
+    const y1 = Math.min(this.lh - 1, tileY + tileH - 1);
+    if (x1 < x0 || y1 < y0) return;
     const g = this.tileLayerCtx;
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.globalAlpha = 1;
@@ -6198,13 +6504,33 @@ export class Game {
     // Elites get a coloured outline so they read instantly in the dark.
     const ol = e.windup > 0 ? '#5a0f22' : e.elite ? shade(eliteTint ?? '#ff4d6a', -0.65) : undefined;
 
-    if (e.kind !== 'bat') this.drawShadowUnder(ctx, e.x + e.w / 2, e.y + e.h, e.isBoss ? 22 : e.w + 2);
+    if (e.kind !== 'bat' || e.isBoss) this.drawShadowUnder(ctx, e.x + e.w / 2, e.y + e.h, e.isBoss ? e.w + 12 : e.w + 2);
 
     const pal = getEnemyPal(e.kind, eliteTint);
     const draw = (rows: string[], x: number, y: number, squash = 0, scale = 1) =>
       drawSprite(ctx, rows, pal, x, y, { flip, white, squash, scale, outline: ol });
 
-    switch (e.kind) {
+    if (e.isBoss && e.bossKind) {
+      const art = BOSS_ART[e.bossKind];
+      const artWidth = art.rows[0]?.length ?? e.w;
+      const bob = e.bossKind === 'prism-seer' || e.bossKind === 'rift-wing' ? Math.round(Math.sin(this.frame * 0.12 + e.id) * 2) : 0;
+      drawSprite(
+        ctx,
+        art.rows,
+        art.palette,
+        Math.round(e.x + (e.w - artWidth) * 0.5),
+        Math.round(e.y + e.h - art.rows.length + bob),
+        { flip, white, outline: e.windup > 0 && (this.frame & 2) === 0 ? '#ff3b5c' : '#120c18' }
+      );
+
+      const accent = BOSS_ARCHETYPES.find((boss) => boss.id === e.bossKind)?.accent ?? '#ffbe3d';
+      if (e.alerted && (this.frame & 7) < 4) {
+        ctx.globalAlpha = e.windup > 0 ? 0.9 : 0.5;
+        ctx.fillStyle = e.windup > 0 ? '#ff3b5c' : accent;
+        ctx.fillRect(Math.round(e.x + e.w * 0.5 - 3), Math.round(e.y - 3), 6, 1);
+        ctx.globalAlpha = 1;
+      }
+    } else switch (e.kind) {
       case 'slime': {
         const airborne = Math.abs(e.vy) > 0.4;
         const wob = !airborne && ((e.t + e.id * 7) >> 4) % 4 === 3 ? 1 : 0;
@@ -6235,7 +6561,7 @@ export class Game {
       }
     }
 
-    if (e.elite || e.isBoss) {
+    if (e.elite && !e.isBoss) {
       const bob = Math.round(Math.sin((this.frame + e.id * 9) * 0.12));
       drawSprite(ctx, CROWN_ROWS, CROWN_PAL, Math.round(e.x + e.w / 2 - 3), ry - 6 + bob);
     }
@@ -6896,8 +7222,7 @@ export class Game {
       this.revealed,
       this.lw,
       this.lh,
-      this.roomVisObj,
-      this.secretMask
+      this.roomVisObj
     );
 
     // 9. EMISSIVE POST-PASS (Room & line-of-sight masked so nothing leaks through walls!)

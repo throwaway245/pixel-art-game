@@ -4,10 +4,11 @@ import { isGameKey } from './game/input';
 import { DebugPanel } from './ui/DebugPanel';
 import { Hud } from './ui/Hud';
 import { Inventory } from './ui/Inventory';
-import { ContractsModal, LiftModal, MapModal, PauseMenu, SettingsModal, TitleScreen } from './ui/Modals';
+import { ContractsModal, DifficultyModal, LiftModal, MapModal, PauseMenu, SettingsModal, TitleScreen } from './ui/Modals';
 import { SkillTree } from './ui/SkillTree';
 import { TouchControls } from './ui/TouchControls';
 import { Overlay, fs, u, type Screen, type Toast } from './ui/ui';
+import type { MineDifficultyId } from './game/rpg';
 
 let toastId = 1;
 
@@ -20,6 +21,8 @@ export default function App() {
 
   const [screen, setScreenState] = useState<Screen>('title');
   const [hud, setHud] = useState<HudState | null>(null);
+  const [difficultyDepth, setDifficultyDepth] = useState(1);
+  const [difficultyFrom, setDifficultyFrom] = useState<Screen>('play');
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [settingsFrom, setSettingsFrom] = useState<Screen>('title');
   const [touchMode, setTouchMode] = useState(false);
@@ -72,17 +75,24 @@ export default function App() {
   }, []);
 
   const beginPlay = useCallback(
-    (depth: number) => {
+    (depth: number, difficulty?: MineDifficultyId) => {
       const game = gameRef.current;
       if (!game) return;
       game.unlockAudio();
-      game.enterDepth(depth);
+      game.enterDepth(depth, difficulty);
       setToasts([]);
       refresh();
       setScreen('play');
     },
     [refresh, setScreen]
   );
+
+  const chooseDifficulty = (depth: number) => {
+    const from = screenRef.current;
+    setDifficultyFrom(from === 'title' || from === 'lift' ? from : 'play');
+    setDifficultyDepth(depth);
+    setScreen('difficulty');
+  };
 
   const toggleDebug = useCallback((v?: boolean) => {
     const next = v ?? !debugOpenRef.current;
@@ -126,6 +136,11 @@ export default function App() {
         game.clearModalRequest();
         if (req === 'forge' || req === 'bag') setScreen('bag');
         else if (req === 'skills' || req === 'lift' || req === 'map' || req === 'contracts' || req === 'pause') setScreen(req);
+        else if (req === 'difficulty') {
+          setDifficultyDepth((hudRef.current?.depth ?? 0) + 1);
+          setDifficultyFrom('play');
+          setScreen('difficulty');
+        }
       }
     }, 66);
     return () => window.clearInterval(id);
@@ -200,6 +215,7 @@ export default function App() {
       } else if (e.code === 'Escape' || e.code === 'KeyP') {
         e.preventDefault();
         if (s === 'play') setScreen('pause');
+        else if (s === 'difficulty') setScreen(difficultyFrom);
         else if (s !== 'title') setScreen('play');
         return;
       } else if (e.code === 'Enter' && s === 'title') {
@@ -232,7 +248,7 @@ export default function App() {
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [beginPlay, setScreen]);
+  }, [beginPlay, difficultyFrom, setScreen]);
 
   // Gamepad START / BACK open and close menus
   useEffect(() => {
@@ -258,6 +274,7 @@ export default function App() {
       const cur = screenRef.current;
       if (s && !start) {
         if (cur === 'play') setScreen('pause');
+        else if (cur === 'difficulty') setScreen(difficultyFrom);
         else if (cur !== 'title') setScreen('play');
       }
       if (b && !back) {
@@ -268,7 +285,7 @@ export default function App() {
       back = b;
     }, 110);
     return () => window.clearInterval(id);
-  }, [setScreen, toggleDebug]);
+  }, [difficultyFrom, setScreen, toggleDebug]);
 
   const game = gameRef.current;
 
@@ -302,7 +319,7 @@ export default function App() {
           <TitleScreen
             hud={hud}
             onStart={() => beginPlay(0)}
-            onDeep={(d) => beginPlay(d)}
+            onDeep={(d) => chooseDifficulty(d)}
             onNewGame={() => {
               gameRef.current?.resetSaveAndRestart();
               beginPlay(0);
@@ -328,7 +345,25 @@ export default function App() {
 
         {screen === 'lift' && hud && (
           <Overlay>
-            <LiftModal rpg={hud.rpg} currentDepth={hud.depth} onSelect={(d) => beginPlay(d)} onClose={() => setScreen('play')} />
+            <LiftModal
+              rpg={hud.rpg}
+              currentDepth={hud.depth}
+              onSelect={(d) => (d === 0 ? beginPlay(0) : chooseDifficulty(d))}
+              onClose={() => setScreen('play')}
+            />
+          </Overlay>
+        )}
+
+        {screen === 'difficulty' && hud && (
+          <Overlay>
+            <DifficultyModal
+              depth={difficultyDepth}
+              rpg={hud.rpg}
+              stats={hud.stats}
+              currentDifficulty={hud.difficulty}
+              onSelect={(tier) => beginPlay(difficultyDepth, tier)}
+              onClose={() => setScreen(difficultyFrom)}
+            />
           </Overlay>
         )}
 

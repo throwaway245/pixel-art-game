@@ -2,7 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import type { Game, HudState } from '../game/engine';
 import { ACTIONS, codeLabel, getBindings, resetBindings, setBinding, type Action } from '../game/input';
 import { getBiomeForDepth } from '../game/levels';
-import type { RpgState } from '../game/rpg';
+import {
+  getGearPowerRating,
+  getMaxMineDifficulty,
+  getMineDifficulty,
+  MINE_DIFFICULTIES,
+  type DerivedStats,
+  type MineDifficultyId,
+  type RpgState,
+} from '../game/rpg';
 import type { Settings } from '../game/settings';
 import { Bar, Btn, C, INSET, KeyCap, MODAL, ModalHeader, PixelIcon, fs, u } from './ui';
 
@@ -72,6 +80,90 @@ export function LiftModal({
             </button>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+export function DifficultyModal({
+  depth,
+  rpg,
+  stats,
+  currentDifficulty,
+  onSelect,
+  onClose,
+}: {
+  depth: number;
+  rpg: RpgState;
+  stats: DerivedStats;
+  currentDifficulty: MineDifficultyId;
+  onSelect: (difficulty: MineDifficultyId) => void;
+  onClose: () => void;
+}) {
+  const maxDifficulty = getMaxMineDifficulty(rpg, stats);
+  const gearRating = getGearPowerRating(rpg, stats);
+  const [selected, setSelected] = useState<MineDifficultyId>(Math.min(currentDifficulty, maxDifficulty) as MineDifficultyId);
+
+  useEffect(() => {
+    setSelected(Math.min(currentDifficulty, maxDifficulty) as MineDifficultyId);
+  }, [currentDifficulty, depth, maxDifficulty]);
+
+  const active = getMineDifficulty(selected);
+
+  return (
+    <div className="pixel pointer-events-auto" style={{ ...MODAL, width: u(286), height: u(162) }}>
+      <ModalHeader
+        title={`DEPTH ${depth} - SET THREAT`}
+        color={active.color}
+        right={
+          <Btn tone="ghost" size={2.1} onClick={onClose}>
+            [ESC] BACK
+          </Btn>
+        }
+      >
+        <span style={{ fontSize: fs(2.05), color: C.dim }}>
+          GEAR RATING {gearRating} <span style={{ color: active.color }}> / MAX {getMineDifficulty(maxDifficulty).name.toUpperCase()}</span>
+        </span>
+      </ModalHeader>
+
+      <div className="grid flex-1 grid-cols-2" style={{ gap: u(1.5) }}>
+        {MINE_DIFFICULTIES.map((option) => {
+          const unlocked = option.id <= maxDifficulty;
+          const isSelected = selected === option.id;
+          const threat = Math.round((option.enemyMultiplier - 1) * 100);
+          const rewards = Math.round((option.rewardMultiplier - 1) * 100);
+          return (
+            <button
+              key={option.id}
+              type="button"
+              disabled={!unlocked}
+              onClick={() => setSelected(option.id)}
+              className="pixel flex cursor-pointer flex-col justify-center text-left transition-[filter] hover:brightness-125 disabled:cursor-not-allowed disabled:opacity-35"
+              style={{
+                minHeight: u(17),
+                padding: `${u(1.25)} ${u(2)}`,
+                background: isSelected ? `${option.color}22` : '#15101f',
+                border: `${u(isSelected ? 0.9 : 0.5)} solid ${isSelected ? option.color : '#4d405f'}`,
+              }}
+            >
+              <div className="flex items-center justify-between" style={{ gap: u(1), color: option.color, fontSize: fs(2.5) }}>
+                <span>{option.name.toUpperCase()}</span>
+                {!unlocked && <span style={{ color: C.faint, fontSize: fs(1.8) }}>RATING {option.gearRequirement}</span>}
+                {isSelected && <span style={{ color: C.gold, fontSize: fs(1.8) }}>SELECTED</span>}
+              </div>
+              <div style={{ marginTop: u(0.7), fontSize: fs(1.85), color: '#d4cadd' }}>
+                {threat > 0 ? `+${threat}` : threat}% THREAT  /  {rewards > 0 ? `+${rewards}` : rewards}% LOOT
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex items-center justify-between" style={{ gap: u(2), marginTop: u(1.7) }}>
+        <div style={{ flex: 1, fontSize: fs(1.8), color: C.dim, lineHeight: 1.05 }}>{active.blurb}</div>
+        <Btn tone="amber" size={2.7} onClick={() => onSelect(selected)}>
+          DESCEND
+        </Btn>
       </div>
     </div>
   );

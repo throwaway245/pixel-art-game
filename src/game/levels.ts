@@ -20,6 +20,38 @@ export interface BiomeTheme {
 export type EnemyKind = 'slime' | 'bat' | 'spider' | 'skeleton' | 'necro' | 'golem';
 export type EliteAffix = 'blazing' | 'frenzied' | 'vampiric' | 'gilded';
 export type RoomRole = 'start' | 'exit' | 'dungeon' | 'boss' | 'mine' | 'cavern';
+export type BossKind =
+  | 'granite-sentinel'
+  | 'ash-wyrm'
+  | 'ossuary-king'
+  | 'spore-matriarch'
+  | 'prism-seer'
+  | 'rift-wing'
+  | 'ironmaw'
+  | 'thorn-hydra';
+
+export interface BossArchetype {
+  id: BossKind;
+  name: string;
+  kind: EnemyKind;
+  width: number;
+  height: number;
+  baseHp: number;
+  baseAtk: number;
+  baseXp: number;
+  accent: string;
+}
+
+export const BOSS_ARCHETYPES: BossArchetype[] = [
+  { id: 'granite-sentinel', name: 'The Granite Sentinel', kind: 'golem', width: 28, height: 26, baseHp: 82, baseAtk: 22, baseXp: 96, accent: '#ffbe3d' },
+  { id: 'ash-wyrm', name: 'Cindercoil, the Ash Wyrm', kind: 'slime', width: 30, height: 20, baseHp: 68, baseAtk: 20, baseXp: 92, accent: '#ff713d' },
+  { id: 'ossuary-king', name: 'The Ossuary King', kind: 'skeleton', width: 22, height: 29, baseHp: 74, baseAtk: 21, baseXp: 102, accent: '#e7d5a5' },
+  { id: 'spore-matriarch', name: 'The Spore Matriarch', kind: 'spider', width: 30, height: 23, baseHp: 78, baseAtk: 19, baseXp: 100, accent: '#a6f06c' },
+  { id: 'prism-seer', name: 'The Prism Seer', kind: 'necro', width: 24, height: 29, baseHp: 66, baseAtk: 19, baseXp: 104, accent: '#5ceeff' },
+  { id: 'rift-wing', name: 'Vesper, Rift-Wing', kind: 'bat', width: 32, height: 21, baseHp: 64, baseAtk: 21, baseXp: 98, accent: '#c975ff' },
+  { id: 'ironmaw', name: 'Ironmaw the Burrower', kind: 'golem', width: 30, height: 21, baseHp: 92, baseAtk: 23, baseXp: 112, accent: '#ff9b49' },
+  { id: 'thorn-hydra', name: 'The Thorn Hydra', kind: 'spider', width: 30, height: 25, baseHp: 80, baseAtk: 22, baseXp: 108, accent: '#72df88' },
+];
 
 export type SecretKind = 'smuggler' | 'geode' | 'crypt' | 'shrine' | 'miner' | 'alchemist' | 'vault';
 
@@ -27,6 +59,8 @@ export interface SecretRoom {
   id: number;
   name: string;
   kind: SecretKind;
+  /** Solid terrain used to disguise the chamber until its entrance is found. */
+  coverTile?: '#' | 'D';
   /** Interior tile rectangle (shrouded until discovered; entrance walls sit just outside). */
   tx: number;
   ty: number;
@@ -101,6 +135,7 @@ export interface EnemySpawn {
   ty: number;
   elite?: EliteAffix;
   isBoss?: boolean;
+  bossKind?: BossKind;
 }
 
 export interface ChestSpawn {
@@ -383,6 +418,7 @@ function buildOutpostFloor(): GeneratedFloor {
     id: s1Id,
     name: "WATCHMAN'S CLIFF NOOK",
     kind: 'smuggler',
+    coverTile: '#',
     tx: 2,
     ty: 10,
     tw: 5,
@@ -476,6 +512,7 @@ function buildOutpostFloor(): GeneratedFloor {
     id: s2Id,
     name: "SMUGGLER'S CELLAR",
     kind: 'smuggler',
+    coverTile: '#',
     tx: 9,
     ty: 22,
     tw: 17,
@@ -504,6 +541,7 @@ function buildOutpostFloor(): GeneratedFloor {
     id: s2bId,
     name: 'BURIED ALCOVE',
     kind: 'crypt',
+    coverTile: '#',
     tx: 27,
     ty: 24,
     tw: 5,
@@ -565,6 +603,7 @@ function buildOutpostFloor(): GeneratedFloor {
     id: s3Id,
     name: "HERMIT'S RIDGE HOLLOW",
     kind: 'alchemist',
+    coverTile: '#',
     tx: 52,
     ty: 5,
     tw: 12,
@@ -658,6 +697,7 @@ function buildOutpostFloor(): GeneratedFloor {
     id: s4Id,
     name: 'SUNKEN GEODE SHRINE',
     kind: 'geode',
+    coverTile: '#',
     tx: 68,
     ty: 26,
     tw: 16,
@@ -712,6 +752,7 @@ function buildOutpostFloor(): GeneratedFloor {
     id: s5Id,
     name: "MASON'S HIDDEN VAULT",
     kind: 'vault',
+    coverTile: 'D',
     tx: 105,
     ty: 9,
     tw: 10,
@@ -956,6 +997,7 @@ export function generateFloor(depth: number, seed = Date.now()): GeneratedFloor 
   });
   const bossRoom = bossCandidates.find((r) => r.dist >= 2) ?? bossCandidates[0];
   if (bossRoom) bossRoom.role = 'boss';
+  const bossArchetype = BOSS_ARCHETYPES[Math.floor(rnd() * BOSS_ARCHETYPES.length)];
 
   // Extra horizontal loops (never punching into Boss Vault)
   for (let ry = 0; ry < ROWS; ry++) {
@@ -1472,6 +1514,7 @@ export function generateFloor(depth: number, seed = Date.now()): GeneratedFloor 
             id: sid,
             name,
             kind,
+            coverTile: isDungeon ? 'D' : '#',
             tx: sx,
             ty: sy,
             tw: sw,
@@ -1514,6 +1557,7 @@ export function generateFloor(depth: number, seed = Date.now()): GeneratedFloor 
             id: sid,
             name,
             kind,
+            coverTile: isDungeon ? 'D' : '#',
             tx: sx,
             ty: sy,
             tw: sw,
@@ -1555,6 +1599,7 @@ export function generateFloor(depth: number, seed = Date.now()): GeneratedFloor 
             id: sid,
             name,
             kind,
+            coverTile: isDungeon ? 'D' : '#',
             tx: sx,
             ty: sy,
             tw: sw,
@@ -1613,11 +1658,11 @@ export function generateFloor(depth: number, seed = Date.now()): GeneratedFloor 
         put(g, ox + (entryLeft ? RW - 5 : 4), oy + STAND_Y, 'P');
         props.push({ kind: 'skeleton', tx: ox + (entryLeft ? 10 : RW - 11), ty: oy + STAND_Y });
         enemies.push({
-          kind: 'golem',
+          kind: bossArchetype.kind,
           tx: bossTx,
           ty: oy + STAND_Y - 1,
-          elite: pickEliteAffix(rnd),
           isBoss: true,
+          bossKind: bossArchetype.id,
         });
         enemies.push({
           kind: 'necro',

@@ -546,6 +546,26 @@ export interface DerivedStats {
   beaconReveal: boolean;
 }
 
+export type MineDifficultyId = 0 | 1 | 2 | 3 | 4;
+
+export interface MineDifficulty {
+  id: MineDifficultyId;
+  name: string;
+  blurb: string;
+  enemyMultiplier: number;
+  rewardMultiplier: number;
+  gearRequirement: number;
+  color: string;
+}
+
+export const MINE_DIFFICULTIES: MineDifficulty[] = [
+  { id: 0, name: 'Scout', blurb: 'A gentler route through the dark.', enemyMultiplier: 0.72, rewardMultiplier: 0.68, gearRequirement: 0, color: '#63e683' },
+  { id: 1, name: 'Standard', blurb: 'The intended balance of danger and salvage.', enemyMultiplier: 1, rewardMultiplier: 1, gearRequirement: 42, color: '#ffb85c' },
+  { id: 2, name: 'Hard', blurb: 'Heavier blows. Better treasure.', enemyMultiplier: 1.32, rewardMultiplier: 1.45, gearRequirement: 78, color: '#cf6eff' },
+  { id: 3, name: 'Veteran', blurb: 'A punishing delve with rich returns.', enemyMultiplier: 1.68, rewardMultiplier: 1.95, gearRequirement: 118, color: '#ff5970' },
+  { id: 4, name: 'Nightmare', blurb: 'Only a fully forged delver should descend.', enemyMultiplier: 2.05, rewardMultiplier: 2.55, gearRequirement: 165, color: '#ffe066' },
+];
+
 const SAVE_KEY = 'emberdelve-arpg-v2';
 
 export function xpForLevel(lvl: number): number {
@@ -800,6 +820,32 @@ export function itemPowerScore(item: LootItem): number {
     effectiveStat(item.stats.xpBonus, u) * 0.8 +
     effectiveStat(item.stats.moveSpd, u) * 1.2
   );
+}
+
+export function getGearPowerRating(rpg: RpgState, stats: DerivedStats): number {
+  const equippedScore = Object.values(rpg.equipped).reduce((sum, item) => sum + (item ? itemPowerScore(item) : 0), 0);
+  const statScore =
+    Math.max(0, stats.atk - 8) * 2.2 +
+    Math.max(0, stats.maxHp - 85) * 0.1 +
+    stats.def * 1.3 +
+    Math.max(0, stats.critChance - 6) * 0.45 +
+    Math.max(0, stats.atkSpdMult - 1) * 25 +
+    Math.max(0, stats.maxDashes - 1) * 6 +
+    Math.max(0, stats.playerLightRadius - 62) * 0.15;
+  return Math.round(equippedScore + statScore);
+}
+
+export function getMaxMineDifficulty(rpg: RpgState, stats: DerivedStats): MineDifficultyId {
+  const rating = getGearPowerRating(rpg, stats);
+  let max: MineDifficultyId = 0;
+  for (const option of MINE_DIFFICULTIES) {
+    if (rating >= option.gearRequirement) max = option.id;
+  }
+  return max;
+}
+
+export function getMineDifficulty(id: number): MineDifficulty {
+  return MINE_DIFFICULTIES[Math.max(0, Math.min(MINE_DIFFICULTIES.length - 1, Math.floor(id)))];
 }
 
 export function computeStats(rpg: RpgState): DerivedStats {
