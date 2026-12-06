@@ -21,7 +21,9 @@ import {
   type EliteAffix,
   type EnemyKind,
   type GeneratedFloor,
+  type SecretRoom,
 } from './levels';
+import { drawSpecialProp, drawSpecialPropEmissive } from './worldDetails';
 import { Sfx } from './audio';
 import { PixelLighting, type LightSource, type RoomVisibility } from './lighting';
 import {
@@ -120,10 +122,68 @@ export interface GameEvent {
 interface Decor {
   x: number;
   y: number;
-  kind: 'grass' | 'flower' | 'stalactite' | 'pebble' | 'vine' | 'crystal' | 'vent';
+  kind:
+    | 'grass'
+    | 'flower'
+    | 'clover'
+    | 'stalactite'
+    | 'stalagmite'
+    | 'pebble'
+    | 'vine'
+    | 'root'
+    | 'crystal'
+    | 'vent'
+    | 'puddle'
+    | 'cobweb'
+    | 'chain'
+    | 'fungus'
+    | 'bones'
+    | 'glowthread';
   seed: number;
-  /** -1..1: how far foliage is currently pushed aside by the hero brushing past. */
+  /** -1..1: how far foliage/chains are currently pushed aside by the hero brushing past. */
   bend?: number;
+  /** Side flip (-1 left / 1 right) for wall-mounted fungi & corner cobwebs. */
+  side?: number;
+  /** True when a cobweb has been torn through. */
+  torn?: boolean;
+  /** Optional parent secret room id (-1 if outside secrets). */
+  secretId?: number;
+}
+
+interface Critter {
+  kind: 'firefly' | 'beetle' | 'mouse' | 'moth' | 'crow';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  homeX: number;
+  homeY: number;
+  dir: number;
+  phase: number;
+  timer: number;
+  scared: number;
+  color: string;
+  roomId: number;
+  secretId: number;
+}
+
+interface WaterDrip {
+  x: number;
+  y: number;
+  startY: number;
+  vy: number;
+  wait: number;
+  seed: number;
+  roomId: number;
+  secretId: number;
+}
+
+interface DissolveTile {
+  tx: number;
+  ty: number;
+  brick: boolean;
+  life: number;
+  maxLife: number;
 }
 
 interface Mote {
@@ -336,6 +396,8 @@ export interface HudState {
   mapH: number;
   fps: number;
   frameMs: number;
+  secretsFoundFloor: number;
+  secretsTotalFloor: number;
 }
 
 export const MAX_BAG_SIZE = 28;
@@ -836,6 +898,9 @@ export class Game {
   private camLookY = 0;
   /** Landing impact dip (positive = pushed down), decays every frame. */
   private camDip = 0;
+  /** Gentle intentional vertical peek when standing still and holding Up/Down. */
+  private camPeekY = 0;
+  private peekHold = 0;
   private snapCam = true;
   private frame = 0;
   private regenAcc = 0;
@@ -848,6 +913,15 @@ export class Game {
   private events: GameEvent[] = [];
   private decor: Decor[] = [];
   private emissiveDecor: Decor[] = [];
+  private critters: Critter[] = [];
+  private drips: WaterDrip[] = [];
+  private dissolveTiles: DissolveTile[] = [];
+  private secretRooms: SecretRoom[] = [];
+  private secretMask: Uint8Array = new Uint8Array(0);
+  private secretTileOwner: Int16Array = new Int16Array(0);
+  private secretAlpha: Float32Array = new Float32Array(0);
+  private secretWallDamage = new Map<number, number>();
+  private usedShrines = new Set<number>();
   private motes: Mote[] = [];
   private floorCleared = false;
   private nearStation: HudState['nearStation'] = null;
@@ -1419,11 +1493,11 @@ export class Game {
           this.animTiles.push({ tx, ty, ch, key, roomId: rid });
           this.markerTiles.push({ tx, ty, ch, icon: 'stairs', roomId: rid });
           this.specialLights.push({ tx, ty, wx: wx + 4, wy: wy + 4, ch, roomId: rid, cacheKey: 50000 + key });
-        } else if (ch === 'F' || ch === 'K' || ch === 'U' || ch === 'L') {
+        } else if (ch === 'F' || ch === 'K' || ch === 'U' || ch === 'L' || ch === 'R') {
           this.animTiles.push({ tx, ty, ch, key, roomId: rid });
           if (MARKER_ICONS[ch]) this.markerTiles.push({ tx, ty, ch, icon: MARKER_ICONS[ch], roomId: rid });
           this.specialLights.push({ tx, ty, wx: wx + 4, wy: wy + 4, ch, roomId: rid, cacheKey: 50000 + key });
-        } else if (ch === 'A' || ch === 'C' || ch === 'B' || ch === 'b' || ch === 'c') {
+        } else if (ch === 'A' || ch === 'C' || ch === 'B' || ch === 'P' || ch === 'b' || ch === 'c') {
           this.animTiles.push({ tx, ty, ch, key, roomId: rid });
           if (MARKER_ICONS[ch]) this.markerTiles.push({ tx, ty, ch, icon: MARKER_ICONS[ch], roomId: rid });
         } else if (ORE_MAP[ch]) {
@@ -1433,12 +1507,36 @@ export class Game {
           }
         }
         const curCh = this.grid[ty][tx];
-        const isOp = curCh === '#' || curCh === 'D' || curCh === 'c' || Boolean(ORE_MAP[curCh]);
+        const isFakeWall = curCh === 'h' || curCh === 'H';
+        const isCrackedWall = curCh === 'w' || curCh === 'W';
+        const isOp = curCh === '#' || curCh === 'D' || curCh === 'c' || isCrackedWall || isFakeWall || Boolean(ORE_MAP[curCh]);
+        const isSolid = curCh === '#' || curCh === 'D' || curCh === 'c' || isCrackedWall || curCh === 'B' || curCh === 'b' || Boolean(ORE_MAP[curCh]);
         this.opaqueGrid[key] = isOp ? 1 : 0;
-        this.solidGrid[key] = isOp || curCh === 'B' || curCh === 'b' ? 1 : 0;
+        this.solidGrid[key] = isSolid ? 1 : 0;
       }
     }
     this.spawnPt = { ...spawn };
+
+    // Initialize secret-room shroud masks & discovery fade state
+    this.secretRooms = this.floor.secrets.map((s) => ({ ...s, discovered: false }));
+    this.secretMask = new Uint8Array(this.lw * this.lh);
+    this.secretTileOwner = new Int16Array(this.lw * this.lh).fill(-1);
+    this.secretAlpha = new Float32Array(this.secretRooms.length);
+    this.secretWallDamage.clear();
+    this.usedShrines.clear();
+    this.dissolveTiles = [];
+    for (let si = 0; si < this.secretRooms.length; si++) {
+      const sr = this.secretRooms[si];
+      for (let ty = sr.ty; ty < sr.ty + sr.th; ty++) {
+        if (ty < 0 || ty >= this.lh) continue;
+        const ro = ty * this.lw;
+        for (let tx = sr.tx; tx < sr.tx + sr.tw; tx++) {
+          if (tx < 0 || tx >= this.lw) continue;
+          this.secretMask[ro + tx] = 1;
+          this.secretTileOwner[ro + tx] = si;
+        }
+      }
+    }
 
     // Initialize room isolation & smooth fog-of-war arrays for procedural depths
     const numRooms = this.floor.rooms.length;
@@ -1469,7 +1567,10 @@ export class Game {
     this.roomEntryGrace = 0;
 
     this.buildDecor();
+    this.buildCrittersAndDrips();
     this.bakeTileLayer();
+    this.camPeekY = 0;
+    this.peekHold = 0;
 
     for (const cs of this.floor.chests) {
       this.chests.push({ tx: cs.tx, ty: cs.ty, tier: cs.tier, opened: false });
@@ -1674,14 +1775,17 @@ export class Game {
     for (let i = 0; i < this.rpg.contracts.length; i++) {
       cSum += this.rpg.contracts[i].progress * (i + 1) * 31;
     }
+    let secFound = 0;
+    for (let i = 0; i < this.secretRooms.length; i++) if (this.secretRooms[i].discovered) secFound++;
     const fpsPart = this.settings.showFps ? `|${Math.round(this.fpsEma)}|${this.frameMsEma.toFixed(1)}` : '';
     const sig =
       `${this.floor.depth}|${Math.ceil(this.p.hp)}|${this.stats.maxHp}|${this.p.dashesLeft}|${this.stats.maxDashes}|` +
       `${this.rpg.xp}|${this.rpg.level}|${this.rpg.skillPoints}|${this.rpg.gold}|${this.rpg.torches}|${this.stats.maxTorches}|` +
       `${this.rpg.flasks}|${this.stats.maxFlasks}|${this.p.combo}|${alive}|${boss ? Math.ceil(boss.hp) : -1}|` +
       `${this.nearHearth ? 1 : 0}${this.p.midasHasteTimer > 0 ? 1 : 0}${this.p.rushTimer > 0 ? 1 : 0}` +
-      `${this.p.state === 'dead' ? 1 : 0}${this.floorCleared ? 1 : 0}${this.settings.hints ? 1 : 0}|` +
-      `${this.newBagCount}|${this.rpg.bag.length}|${cSum}|${this.modalRequest ?? ''}|${this.nearStation ?? ''}|` +
+      `${this.p.state === 'dead' ? 1 : 0}${this.floorCleared ? 1 : 0}${this.settings.hints ? 1 : 0}` +
+      `${this.settings.showMinimap ? 1 : 0}${this.settings.showContracts ? 1 : 0}|` +
+      `${secFound}/${this.secretRooms.length}|${this.newBagCount}|${this.rpg.bag.length}|${cSum}|${this.modalRequest ?? ''}|${this.nearStation ?? ''}|` +
       `${this.interactPrompt}|${this.activeSign?.title ?? ''}${fpsPart}`;
     return { sig, boss, alive };
   }
@@ -1740,6 +1844,8 @@ export class Game {
       mapH: this.lh,
       fps: Math.round(this.fpsEma),
       frameMs: Math.round(this.frameMsEma * 10) / 10,
+      secretsFoundFloor: this.secretRooms.reduce((acc, s) => acc + (s.discovered ? 1 : 0), 0),
+      secretsTotalFloor: this.secretRooms.length,
     };
   }
 
@@ -1768,11 +1874,13 @@ export class Game {
         const idx = rowOff + tx;
         if (!rev[idx]) continue;
         const ch = gRow[tx];
-        if (ch === '#') u32[idx] = MM_STONE;
-        else if (ch === 'D') u32[idx] = MM_BRICK;
+        if (this.secretMask[idx] !== 0) continue;
+        if (ch === '#' || ch === 'w' || ch === 'h') u32[idx] = MM_STONE;
+        else if (ch === 'D' || ch === 'W' || ch === 'H') u32[idx] = MM_BRICK;
         else if (ch === '=') u32[idx] = MM_PLANK;
         else if (ch === 'E') u32[idx] = MM_EXIT;
         else if (ch === 'U' || ch === 'L') u32[idx] = MM_LIFT;
+        else if (ch === 'R') u32[idx] = MM_CHEST_DUNG;
         else u32[idx] = MM_ORE_COLOR[ch] ?? MM_AIR;
       }
     }
@@ -1807,14 +1915,16 @@ export class Game {
       }
     }
 
-    // Unopened chests (only inside explored tiles, or Guiding Beacon torchlight inside visited rooms)
+    // Unopened chests (never leak chests inside undiscovered secret rooms!)
     for (let i = 0; i < this.chests.length; i++) {
       const c = this.chests[i];
       if (c.opened) continue;
+      const cIdx = c.ty * lw + c.tx;
+      if (this.secretMask[cIdx] !== 0) continue;
       const cRid = this.roomIdAtTile(c.tx, c.ty);
       const roomAllowed = cRid < 0 || this.roomVisited[cRid] !== 0;
       const seen =
-        rev[c.ty * lw + c.tx] !== 0 ||
+        rev[cIdx] !== 0 ||
         (roomAllowed && this.stats.beaconReveal && this.nearTorch(c.tx * TILE + 4, c.ty * TILE + 4, 96));
       if (!seen) continue;
       plotRect(c.tx, c.ty, 2, 2, c.tier === 'boss' ? MM_CHEST_BOSS : c.tier === 'dungeon' ? MM_CHEST_DUNG : MM_CHEST_WOOD);
@@ -1960,6 +2070,224 @@ export class Game {
         this.roomAlpha[i] = a < 1 ? Math.min(1, a + 0.12) : 1;
       } else if (a > 0) {
         this.roomAlpha[i] = a > 0.09 ? a - 0.09 : 0;
+      }
+    }
+  }
+
+  // ----- Secret Rooms, Cracked Walls, Illusory Walls & Shrines -------------
+
+  private secretVisAtTile(tx: number, ty: number): number {
+    if (tx < 0 || tx >= this.lw || ty < 0 || ty >= this.lh) return 1;
+    const sid = this.secretTileOwner[ty * this.lw + tx];
+    return sid >= 0 ? this.secretAlpha[sid] : 1;
+  }
+
+  private secretVisAtWorld(wx: number, wy: number): number {
+    return this.secretVisAtTile(wx >> 3, wy >> 3);
+  }
+
+  private secretVisById(secretId?: number): number {
+    if (secretId === undefined || secretId < 0) return 1;
+    return this.secretAlpha[secretId] ?? 1;
+  }
+
+  private discoverSecret(id: number) {
+    const sr = this.secretRooms[id];
+    if (!sr || sr.discovered) return;
+    sr.discovered = true;
+    for (let ty = sr.ty; ty < sr.ty + sr.th; ty++) {
+      if (ty < 0 || ty >= this.lh) continue;
+      const ro = ty * this.lw;
+      for (let tx = sr.tx; tx < sr.tx + sr.tw; tx++) {
+        if (tx < 0 || tx >= this.lw) continue;
+        this.secretMask[ro + tx] = 0;
+        this.revealed[ro + tx] = 1;
+      }
+    }
+    this.opaqueVersion++;
+    this.rpg.secretsFound = (this.rpg.secretsFound ?? 0) + 1;
+    saveRpgState(this.rpg);
+
+    const cx = (sr.tx + sr.tw * 0.5) * TILE;
+    const cy = (sr.ty + sr.th * 0.5) * TILE;
+    this.sfx.play('secret');
+    this.rings.push({ x: cx, y: cy, r: 4, maxR: 28, color: '#ffe066', life: 22, maxLife: 22 });
+    this.burst(cx, cy, 18, '#ffe066', 1.4, -0.015, 1, true);
+    const bonusXp = Math.round(14 + Math.max(1, this.floor.depth) * 10);
+    this.gainXp(bonusXp);
+    this.pushEvent(`SECRET: ${sr.name}`, '#ffe066', 'star');
+  }
+
+  private checkSecretAdjacent(tx: number, ty: number) {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = tx + dx;
+        const ny = ty + dy;
+        if (nx < 0 || nx >= this.lw || ny < 0 || ny >= this.lh) continue;
+        const sid = this.secretTileOwner[ny * this.lw + nx];
+        if (sid >= 0 && !this.secretRooms[sid].discovered) {
+          this.discoverSecret(sid);
+        }
+      }
+    }
+  }
+
+  private breakSecretWallCluster(startTx: number, startTy: number) {
+    const startCh = this.tileAt(startTx, startTy);
+    if (startCh !== 'w' && startCh !== 'W') return;
+    const isBrick = startCh === 'W';
+    const th = this.floor.theme;
+    const q: [number, number][] = [[startTx, startTy]];
+    const seen = new Set<number>([startTy * this.lw + startTx]);
+    const broken: [number, number][] = [];
+
+    while (q.length > 0 && broken.length < 18) {
+      const [tx, ty] = q.shift()!;
+      const ch = this.tileAt(tx, ty);
+      if (ch !== 'w' && ch !== 'W') continue;
+      const key = ty * this.lw + tx;
+      this.grid[ty][tx] = '.';
+      this.opaqueGrid[key] = 0;
+      this.solidGrid[key] = 0;
+      this.secretWallDamage.delete(key);
+      broken.push([tx, ty]);
+      const wx = tx * TILE + 4;
+      const wy = ty * TILE + 4;
+      this.burst(wx, wy, 10, isBrick ? th.brickLight : th.stoneLight, 1.8, 0.09, 2);
+      this.burst(wx, wy, 6, isBrick ? th.brick : th.stone, 1.4, 0.08, 1);
+
+      for (const [dx, dy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ]) {
+        const nx = tx + dx;
+        const ny = ty + dy;
+        const nk = ny * this.lw + nx;
+        if (!seen.has(nk) && (this.tileAt(nx, ny) === 'w' || this.tileAt(nx, ny) === 'W')) {
+          seen.add(nk);
+          q.push([nx, ny]);
+        }
+      }
+    }
+
+    if (broken.length > 0) {
+      this.opaqueVersion++;
+      for (const [tx, ty] of broken) this.redrawTilePatch(tx, ty);
+      for (const [tx, ty] of broken) this.checkSecretAdjacent(tx, ty);
+      this.sfx.play('wallBreak');
+      this.shake = 7;
+      this.shakeMag = 1.6;
+      this.hitstop = 2;
+    }
+  }
+
+  private dissolveIllusoryCluster(startTx: number, startTy: number) {
+    const startCh = this.tileAt(startTx, startTy);
+    if (startCh !== 'h' && startCh !== 'H') return;
+    const isBrick = startCh === 'H';
+    const q: [number, number][] = [[startTx, startTy]];
+    const seen = new Set<number>([startTy * this.lw + startTx]);
+    const cleared: [number, number][] = [];
+
+    while (q.length > 0 && cleared.length < 18) {
+      const [tx, ty] = q.shift()!;
+      const ch = this.tileAt(tx, ty);
+      if (ch !== 'h' && ch !== 'H') continue;
+      const key = ty * this.lw + tx;
+      this.grid[ty][tx] = '.';
+      this.opaqueGrid[key] = 0;
+      this.solidGrid[key] = 0;
+      cleared.push([tx, ty]);
+      this.dissolveTiles.push({ tx, ty, brick: isBrick, life: 20, maxLife: 20 });
+      this.burst(tx * TILE + 4, ty * TILE + 4, 7, '#ffe9a8', 0.9, -0.015, 1, true);
+
+      for (const [dx, dy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ]) {
+        const nx = tx + dx;
+        const ny = ty + dy;
+        const nk = ny * this.lw + nx;
+        if (!seen.has(nk) && (this.tileAt(nx, ny) === 'h' || this.tileAt(nx, ny) === 'H')) {
+          seen.add(nk);
+          q.push([nx, ny]);
+        }
+      }
+    }
+
+    if (cleared.length > 0) {
+      this.opaqueVersion++;
+      for (const [tx, ty] of cleared) this.redrawTilePatch(tx, ty);
+      for (const [tx, ty] of cleared) this.checkSecretAdjacent(tx, ty);
+      this.sfx.play('loot');
+    }
+  }
+
+  private checkPlayerSecrets() {
+    const p = this.p;
+    const x0 = Math.floor((p.x - 1) / TILE);
+    const x1 = Math.floor((p.x + p.w + 1) / TILE);
+    const y0 = Math.floor(p.y / TILE);
+    const y1 = Math.floor((p.y + p.h - 1) / TILE);
+    for (let ty = y0; ty <= y1; ty++) {
+      for (let tx = x0; tx <= x1; tx++) {
+        const ch = this.tileAt(tx, ty);
+        if (ch === 'h' || ch === 'H') {
+          this.dissolveIllusoryCluster(tx, ty);
+        }
+        if (tx >= 0 && tx < this.lw && ty >= 0 && ty < this.lh) {
+          const sid = this.secretTileOwner[ty * this.lw + tx];
+          if (sid >= 0 && !this.secretRooms[sid].discovered) {
+            this.discoverSecret(sid);
+          }
+        }
+      }
+    }
+  }
+
+  private activateShrine(tx: number, ty: number) {
+    const key = ty * this.lw + tx;
+    if (this.usedShrines.has(key)) return;
+    this.usedShrines.add(key);
+    const wx = tx * TILE + 4;
+    const wy = ty * TILE + 2;
+    this.sfx.play('shrine');
+    this.rings.push({ x: wx, y: wy, r: 3, maxR: 34, color: '#ffe066', life: 26, maxLife: 26 });
+    this.burst(wx, wy, 24, '#ffe9a8', 1.8, -0.02, 1, true);
+
+    const effDepth = Math.max(1, this.floor.depth);
+    const roll = Math.random();
+    if (this.p.hp < this.stats.maxHp * 0.85 || roll < 0.34) {
+      this.p.hp = this.stats.maxHp;
+      this.rpg.flasks = Math.min(this.stats.maxFlasks + 1, this.rpg.flasks + 1);
+      this.rpg.torches = Math.min(this.stats.maxTorches + 4, this.rpg.torches + 4);
+      this.spawnText(wx, wy - 8, 'SHRINE: RESTORED!', '#63e683', true);
+    } else if (roll < 0.68) {
+      const item = generateItem(effDepth, this.stats.luckPct + 35, 0.85, undefined, 'uncommon');
+      this.spawnDrop(wx, wy, 'item', 1, undefined, item);
+      this.spawnDrop(wx, wy, 'torch', 2);
+      this.spawnText(wx, wy - 8, 'SHRINE: RELIC GIFT!', '#cf6eff', true);
+    } else {
+      for (let i = 0; i < 6; i++) {
+        this.spawnDrop(wx, wy, 'coin', Math.round((5 + effDepth * 4) * this.stats.goldMult));
+      }
+      this.p.midasHasteTimer = Math.max(this.p.midasHasteTimer, 60 * 14);
+      this.spawnText(wx, wy - 8, 'SHRINE: GILDED FAVOR!', '#ffd23f', true);
+    }
+    this.gainXp(Math.round(18 * effDepth));
+  }
+
+  private tearCobwebsInBox(box: Box) {
+    for (let i = 0; i < this.decor.length; i++) {
+      const d = this.decor[i];
+      if (d.kind !== 'cobweb' || d.torn) continue;
+      if (d.x + 8 > box.x && d.x < box.x + box.w && d.y + 8 > box.y && d.y < box.y + box.h) {
+        d.torn = true;
+        this.burst(d.x + 4, d.y + 4, 5, '#d8d4e8', 0.65, 0.015, 1);
       }
     }
   }
@@ -2121,10 +2449,52 @@ export class Game {
     this.mouseWorldX = this.camX + this.mouseScreenX;
     this.mouseWorldY = this.camY + this.mouseScreenY;
     this.updateCamera();
+    this.updateSecretsAndAtmosphere();
     this.updateParticles();
     this.updateTexts();
     this.updateRings();
     this.updateMotes();
+  }
+
+  private updateSecretsAndAtmosphere() {
+    // Smooth reveal glow inside discovered secret rooms
+    for (let i = 0; i < this.secretRooms.length; i++) {
+      if (this.secretRooms[i].discovered && this.secretAlpha[i] < 1) {
+        this.secretAlpha[i] = Math.min(1, this.secretAlpha[i] + 0.07);
+      } else if (!this.secretRooms[i].discovered && this.frame % 48 === (i * 11) % 48) {
+        // Ultra-subtle dust/shimmer tell drifting off undiscovered secret seams when nearby!
+        const sr = this.secretRooms[i];
+        if (this.activeRoomId >= 0 && sr.roomId >= 0 && sr.roomId !== this.activeRoomId) continue;
+        const cx = sr.clueTx * TILE + 4;
+        const cy = sr.clueTy * TILE + 4;
+        if (Math.hypot(cx - this.p.x, cy - this.p.y) < 110) {
+          const ch = this.tileAt(sr.clueTx, sr.clueTy);
+          const isFake = ch === 'h' || ch === 'H';
+          this.particles.push({
+            x: cx + (Math.random() - 0.5) * 5,
+            y: cy + (Math.random() - 0.5) * 4,
+            vx: (Math.random() - 0.5) * 0.14,
+            vy: isFake ? -0.14 - Math.random() * 0.08 : 0.12 + Math.random() * 0.1,
+            life: 28,
+            max: 28,
+            color: isFake ? '#ffe9a8' : this.floor.theme.stoneLight,
+            size: 1,
+            grav: isFake ? -0.002 : 0.012,
+            emissive: isFake,
+          });
+        }
+      }
+    }
+
+    // Fading dissolved illusory wall tiles
+    for (let i = this.dissolveTiles.length - 1; i >= 0; i--) {
+      const dt = this.dissolveTiles[i];
+      dt.life--;
+      if (dt.life <= 0) this.dissolveTiles.splice(i, 1);
+    }
+
+    this.updateCritters();
+    this.updateDrips();
   }
 
   private checkFloorCleared() {
@@ -2385,9 +2755,9 @@ export class Game {
       p.invuln = Math.max(p.invuln, PHYS.dashTime + 4);
       p.trail = [];
       this.hitstop = 1;
-      this.shake = 3;
-      this.shakeMag = 1;
-      this.camDip = p.dirY * 0.8;
+      this.shake = 2;
+      this.shakeMag = 0.8;
+      this.camDip = clamp(p.dirY * 0.25, -1.2, 1.2);
       this.sfx.play('dash');
       this.burst(pcx, pcy, 7, '#ffdca8', 1.5, 0, 1, true);
       // kick up dust behind a grounded dash
@@ -2400,10 +2770,10 @@ export class Game {
     const maxRun = PHYS.maxRun * this.stats.moveSpdMult * hasteBoost;
     const turning = ax !== 0 && p.vx !== 0 && Math.sign(ax) !== Math.sign(p.vx);
     // Turn-around "skid": one puff of braking dust + a little squash when flipping direction at speed
-    if (onGround && turning && Math.abs(p.vx) > 1.35 && p.skid === 0) {
+    if (onGround && turning && Math.abs(p.vx) > 0.95 && p.skid === 0) {
       p.skid = 7;
       if (p.squash < 2) p.squash = 2;
-      this.dust(pcx + Math.sign(p.vx) * 2, p.y + p.h, 4, Math.sign(p.vx), 1.15);
+      this.dust(pcx + Math.sign(p.vx) * 2, p.y + p.h, 3, Math.sign(p.vx), 0.95);
     }
     if (p.skid > 0) p.skid--;
     if (p.lockTimer > 0) {
@@ -2456,12 +2826,11 @@ export class Game {
         p.coyote = 0;
         p.jumpBuf = 0;
         p.jumpCut = true;
-        p.squash = -5; // stretch on takeoff
+        p.squash = -4; // crisp stretch on takeoff
         p.skid = 0;
         p.onGround = false;
-        this.camDip = -1.5; // camera breathes up
         this.sfx.play('jump');
-        this.dust(pcx, p.y + p.h, 4, 0, 0.8);
+        this.dust(pcx, p.y + p.h, 4, 0, 0.75);
       } else if (touch !== 0 || p.wallTimer > 0) {
         const wd = touch !== 0 ? touch : p.wallDir;
         p.vx = -wd * PHYS.wallJumpX;
@@ -2522,15 +2891,53 @@ export class Game {
       }
     }
 
-    p.moving = Math.abs(p.vx) > 0.35 && onGround && p.vy >= 0;
+    p.moving = Math.abs(p.vx) > 0.28 && onGround && p.vy >= 0;
     if (p.moving) p.runT++;
-    // footfall dust kicked up behind the heels while sprinting
-    if (p.moving && Math.abs(p.vx) > 1.55 && p.runT % 7 === 0) {
-      this.dust(pcx - Math.sign(p.vx) * 2, p.y + p.h, 1, -Math.sign(p.vx), 0.7);
+    // footfall dust (or water droplets if stepping through a cave puddle!)
+    if (p.moving && Math.abs(p.vx) > 1.0 && p.runT % 8 === 0) {
+      let inPuddle = false;
+      const footY = p.y + p.h;
+      for (let i = 0; i < this.decor.length; i++) {
+        const d = this.decor[i];
+        if (d.kind === 'puddle' && Math.abs(d.y - footY) <= 2 && pcx >= d.x && pcx <= d.x + 8) {
+          inPuddle = true;
+          break;
+        }
+      }
+      if (inPuddle) {
+        this.particles.push({
+          x: pcx,
+          y: footY - 1,
+          vx: -Math.sign(p.vx) * (0.35 + Math.random() * 0.35),
+          vy: -0.75 - Math.random() * 0.45,
+          life: 14,
+          max: 14,
+          color: '#9ee6ff',
+          size: 1,
+          grav: 0.08,
+        });
+      } else {
+        this.dust(pcx - Math.sign(p.vx) * 2, footY, 1, -Math.sign(p.vx), 0.65);
+      }
     }
     if (p.squash > 0) p.squash--;
     else if (p.squash < 0) p.squash++;
 
+    // Intentional standing camera peek when holding Up or Down still
+    if (onGround && Math.abs(ax) < 0.1 && Math.abs(ay) > 0.5 && p.atkAnim === 0) {
+      this.peekHold++;
+      if (this.peekHold > 22) {
+        const targetPeek = Math.sign(ay) * 20;
+        this.camPeekY += (targetPeek - this.camPeekY) * 0.12;
+      }
+    } else {
+      this.peekHold = 0;
+      this.camPeekY *= 0.78;
+      if (Math.abs(this.camPeekY) < 0.15) this.camPeekY = 0;
+    }
+
+    this.tearCobwebsInBox(p);
+    this.checkPlayerSecrets();
     this.checkPlayerHazards();
   }
 
@@ -2575,16 +2982,16 @@ export class Game {
     if (impact < 0.6) return; // stepped onto ground or spawned in place: no fanfare
     p.squash = impact > 3.7 ? 8 : impact > 2.6 ? 6 : 4;
     this.dust(p.x + p.w / 2, p.y + p.h, Math.min(10, 2 + Math.round(impact * 1.7)), 0, 0.75 + impact * 0.2);
-    if (impact > 3.9) {
-      this.camDip = Math.min(4.5, impact * 0.6);
-      this.shake = 4;
-      this.shakeMag = 1;
+    if (impact > 4.2) {
+      this.camDip = Math.min(2.0, impact * 0.32);
+      this.shake = 3;
+      this.shakeMag = 0.85;
     }
-    if (impact > 4.9) {
-      this.hitstop = 2;
-      this.camDip = 5;
-      this.shake = 5;
-      this.shakeMag = 1.5;
+    if (impact > 5.2) {
+      this.hitstop = 1;
+      this.camDip = 2.6;
+      this.shake = 4;
+      this.shakeMag = 1.2;
     }
   }
 
@@ -2689,13 +3096,31 @@ export class Game {
       p.coyote = 0;
       p.jumpCut = true;
       p.lockTimer = 0;
-      p.squash = -5;
+      p.squash = -4;
       p.onGround = false;
-      this.camDip = -1.5;
       this.sfx.play('jump');
-      this.dust(p.x + p.w / 2, p.y + p.h, 6, -dir, 1.6);
+      this.dust(p.x + p.w / 2, p.y + p.h, 5, -dir, 1.3);
       return;
     }
+    // Dashing straight into a cracked secret wall shatters it open!
+    const dashProbe: Box = {
+      x: p.x + Math.sign(p.dirX) * 2 - 1,
+      y: p.y + Math.sign(p.dirY) * 2 - 1,
+      w: p.w + 2,
+      h: p.h + 2,
+    };
+    const px0 = Math.floor(dashProbe.x / TILE);
+    const px1 = Math.floor((dashProbe.x + dashProbe.w) / TILE);
+    const py0 = Math.floor(dashProbe.y / TILE);
+    const py1 = Math.floor((dashProbe.y + dashProbe.h) / TILE);
+    for (let ty = py0; ty <= py1; ty++) {
+      for (let tx = px0; tx <= px1; tx++) {
+        const ch = this.tileAt(tx, ty);
+        if (ch === 'w' || ch === 'W') this.breakSecretWallCluster(tx, ty);
+        else if (ch === 'h' || ch === 'H') this.dissolveIllusoryCluster(tx, ty);
+      }
+    }
+
     let hx = this.moveX(p, p.dirX);
     // clip a low lip mid-dash -> ride up over it instead of stopping dead
     if (hx && this.tryLedgePop(Math.sign(p.dirX), PHYS.dashLedgePop)) hx = false;
@@ -2703,8 +3128,11 @@ export class Game {
     // upward dash grazing a ceiling corner -> slip around it
     if (hy && p.dirY < 0 && this.tryCornerSlip(Math.sign(p.dirX))) hy = false;
 
-    // Break crates & deal Bladed Dash damage if unlocked!
-    this.smashCratesInBox({ x: p.x - 2, y: p.y - 2, w: p.w + 4, h: p.h + 4 });
+    // Break crates, clay urns, cobwebs & deal Bladed Dash damage if unlocked!
+    const hitBox = { x: p.x - 2, y: p.y - 2, w: p.w + 4, h: p.h + 4 };
+    this.smashCratesInBox(hitBox);
+    this.tearCobwebsInBox(hitBox);
+    this.checkPlayerSecrets();
     if (this.stats.dashDamageMult > 0) {
       for (const e of this.enemies) {
         if (!e.dead && e.hurtFlash === 0 && overlaps(p, e)) {
@@ -2716,12 +3144,13 @@ export class Game {
     if (p.dashTime <= 0 || hx || hy) {
       p.state = 'normal';
       p.trail = [];
-      p.vx = p.dirX !== 0 && !hx ? Math.sign(p.dirX) * 2.3 : 0;
-      p.vy = p.dirY < 0 && !hy ? -2.0 : p.dirY > 0 && !hy ? 1.9 : 0;
+      const exitX = PHYS.maxRun * 1.04;
+      p.vx = p.dirX !== 0 && !hx ? Math.sign(p.dirX) * exitX : 0;
+      p.vy = p.dirY < 0 && !hy ? -1.05 : p.dirY > 0 && !hy ? 1.35 : 0;
       p.lockTimer = 0;
       p.squash = 1;
       // small kick of dust where the dash ends
-      this.burst(p.x + p.w / 2, p.y + p.h / 2, 4, '#ffdca8', 1.1, 0.02, 1, true);
+      this.burst(p.x + p.w / 2, p.y + p.h / 2, 4, '#ffdca8', 1.0, 0.02, 1, true);
     }
   }
 
@@ -2736,7 +3165,7 @@ export class Game {
       p.facing = Math.cos(angle) >= 0 ? 1 : -1;
     } else if (this.held.has('up') || this.stickUp) {
       angle = -Math.PI / 2;
-    } else if ((this.held.has('down') || this.stickDown) && !p.onGround) {
+    } else if (this.held.has('down') || this.stickDown) {
       angle = Math.PI / 2;
     }
 
@@ -2749,13 +3178,13 @@ export class Game {
     p.atkAnim = p.atkAnimMax;
     p.atkAngle = angle;
 
-    // small lunge into the swing so attacks have weight
-    p.vx = clamp(p.vx + Math.cos(angle) * 0.55, -PHYS.maxRun * 1.7, PHYS.maxRun * 1.7);
-    if (!p.onGround) p.vy = clamp(p.vy + Math.sin(angle) * 0.4, -PHYS.maxFall, PHYS.maxFall);
+    // Subtle grounded lunge so attacks have weight without sliding off ledges
+    p.vx = clamp(p.vx + Math.cos(angle) * 0.24, -PHYS.maxRun * 1.45, PHYS.maxRun * 1.45);
+    if (!p.onGround) p.vy = clamp(p.vy + Math.sin(angle) * 0.22, -PHYS.maxFall, PHYS.maxFall);
 
     this.sfx.play(isFinisher ? 'slashHeavy' : 'slash');
 
-    const reach = (isFinisher ? 16 : 13) + this.stats.slashReach;
+    const reach = (isFinisher ? 15 : 12) + this.stats.slashReach;
     const hx = pcx + Math.cos(angle) * reach;
     const hy = pcy + Math.sin(angle) * reach;
     const hitBox: Box = {
@@ -2765,9 +3194,10 @@ export class Game {
       h: isFinisher ? 24 : 20,
     };
 
-    // 1. Mine ores & smash crates within swing arc
-    this.mineTilesInBox(hitBox);
+    // 1. Mine ores, crack secret walls, part illusions, smash crates/urns & cobwebs
+    this.mineTilesInBox(hitBox, isFinisher);
     this.smashCratesInBox(hitBox);
+    this.tearCobwebsInBox(hitBox);
 
     // 2. Hit enemies
     let hitAny = false;
@@ -2881,7 +3311,8 @@ export class Game {
     const y1 = Math.floor((box.y + box.h) / TILE);
     for (let ty = y0; ty <= y1; ty++) {
       for (let tx = x0; tx <= x1; tx++) {
-        if (this.tileAt(tx, ty) === 'B') {
+        const ch = this.tileAt(tx, ty);
+        if (ch === 'B') {
           this.grid[ty][tx] = '.';
           const key = ty * this.lw + tx;
           this.solidGrid[key] = 0;
@@ -2897,12 +3328,31 @@ export class Game {
           if (Math.random() < 0.16) {
             this.spawnDrop(wx, wy, 'item', 1, undefined, generateItem(Math.max(1, this.floor.depth), this.stats.luckPct));
           }
+        } else if (ch === 'P') {
+          // Smashable clay pot / ancient urn!
+          this.grid[ty][tx] = '.';
+          const key = ty * this.lw + tx;
+          const ai = this.animTiles.findIndex((a) => a.key === key);
+          if (ai !== -1) this.animTiles.splice(ai, 1);
+          const wx = tx * TILE + 4;
+          const wy = ty * TILE + 5;
+          this.sfx.play('pot');
+          this.burst(wx, wy, 8, '#c9784c', 1.5, 0.08, 1);
+          this.burst(wx, wy, 4, '#f0be96', 1.1, 0.07, 1);
+          if (Math.random() < 0.8) {
+            this.spawnDrop(wx, wy, 'coin', Math.round((2 + this.floor.depth * 2) * this.stats.goldMult));
+          }
+          if (Math.random() < 0.28) this.spawnDrop(wx, wy, 'torch', 1);
+          if (Math.random() < 0.12) this.spawnDrop(wx, wy, 'flask', 1);
+          if (Math.random() < 0.1) {
+            this.spawnDrop(wx, wy, 'item', 1, undefined, generateItem(Math.max(1, this.floor.depth), this.stats.luckPct + 15));
+          }
         }
       }
     }
   }
 
-  private mineTilesInBox(box: Box) {
+  private mineTilesInBox(box: Box, isFinisher = false) {
     const x0 = Math.floor(box.x / TILE);
     const x1 = Math.floor((box.x + box.w) / TILE);
     const y0 = Math.floor(box.y / TILE);
@@ -2910,6 +3360,23 @@ export class Game {
     for (let ty = y0; ty <= y1; ty++) {
       for (let tx = x0; tx <= x1; tx++) {
         const ch = this.tileAt(tx, ty);
+        if (ch === 'h' || ch === 'H') {
+          this.dissolveIllusoryCluster(tx, ty);
+          continue;
+        }
+        if (ch === 'w' || ch === 'W') {
+          const key = ty * this.lw + tx;
+          const dmg = (this.secretWallDamage.get(key) ?? 0) + (isFinisher ? 2 : 1);
+          if (dmg >= 2) {
+            this.breakSecretWallCluster(tx, ty);
+          } else {
+            this.secretWallDamage.set(key, dmg);
+            this.sfx.play('mine');
+            this.burst(tx * TILE + 4, ty * TILE + 4, 6, this.floor.theme.stoneLight, 1.3, 0.07, 1);
+            this.redrawTilePatch(tx, ty);
+          }
+          continue;
+        }
         const ore = ORE_MAP[ch];
         if (!ore) continue;
         const key = ty * this.lw + tx;
@@ -2958,9 +3425,10 @@ export class Game {
     this.activeSign = null;
     this.nearStation = null;
 
-    // Signposts
+    // Signposts & secret lore tablets (only shown when standing right next to them)
     for (const s of this.floor.signs) {
-      if (Math.hypot(s.tx * TILE + 4 - (p.x + 3), s.ty * TILE + 4 - (p.y + 5)) < 26) {
+      if (s.secretId !== undefined && !this.secretRooms[s.secretId]?.discovered) continue;
+      if (Math.hypot(s.tx * TILE + 4 - (p.x + 3), s.ty * TILE + 4 - (p.y + 5)) < 15) {
         this.activeSign = { title: s.title, text: s.text };
       }
     }
@@ -3044,6 +3512,15 @@ export class Game {
             this.modalRequest = 'contracts';
             return;
           }
+        } else if (ch === 'R') {
+          const skey = ty * this.lw + tx;
+          if (!this.usedShrines.has(skey)) {
+            this.interactPrompt = `${ek} EMBER SHRINE`;
+            if (pressedE) {
+              this.activateShrine(tx, ty);
+              return;
+            }
+          }
         }
       }
     }
@@ -3121,6 +3598,11 @@ export class Game {
         t.vy = Math.min(3.8, t.vy + 0.16);
         const hitX = this.moveX(t, t.vx);
         const hitY = this.moveY(t, t.vy, true);
+        // Throwing a torch through an illusory wall parts it dramatically!
+        const ttx = (t.x + 1.5) >> 3;
+        const tty = (t.y + 2) >> 3;
+        const tch = this.tileAt(ttx, tty);
+        if (tch === 'h' || tch === 'H') this.dissolveIllusoryCluster(ttx, tty);
 
         // Direct impact hit on monsters while flying!
         for (const e of this.enemies) {
@@ -3972,35 +4454,33 @@ export class Game {
     const pcy = p.y + p.ry + p.h / 2;
     const smooth = this.settings.smoothCam;
 
-    // Velocity + facing lookahead, itself eased so the camera never snaps.
-    // Dashing exaggerates the lookahead in the dash direction.
+    // Calm, grounded lookahead: subtle facing bias without whipping or rubber-banding.
     const evx = p.state === 'dash' ? p.dirX : p.vx;
     const evy = p.state === 'dash' ? p.dirY : p.vy;
-    const dashBoost = p.state === 'dash' ? 1.7 : 1;
-    const wantX = clamp(p.facing * 8 + evx * 5.5, -26, 26) * dashBoost;
-    const wantY = clamp(evy * 3.4, -11, 17) + 3;
-    // Lookahead is eased, but quickly: a slow ease here is what made the view drift behind the hero.
+    const dashBoost = p.state === 'dash' ? 1.15 : 1;
+    const wantX = clamp(p.facing * 4 + evx * 1.35, -10, 10) * dashBoost;
+    const wantY = clamp(evy * 0.85, -3.5, 6.5) + 2;
     const lk = smooth ? CAM.lookRate : 1;
     this.camLookX += (wantX - this.camLookX) * lk;
-    this.camLookY += (wantY - this.camLookY) * (smooth ? CAM.lookRate * 0.8 : 1);
+    this.camLookY += (wantY - this.camLookY) * (smooth ? Math.min(0.45, CAM.lookRate * 1.4) : 1);
 
-    // Landing dip impulse decays quickly so the view settles with the hero
-    this.camDip *= 0.78;
+    // Landing dip impulse decays promptly so the view stays planted
+    this.camDip *= 0.72;
     if (Math.abs(this.camDip) < 0.06) this.camDip = 0;
 
     let tx = pcx - VIEW_W / 2 + this.camLookX;
-    let ty = pcy - VIEW_H / 2 + this.camLookY + this.camDip;
+    let ty = pcy - VIEW_H / 2 + this.camLookY + this.camDip + this.camPeekY;
 
-    // Vertical deadzone while running on the ground: the camera doesn't bob with
-    // every little hop, but still follows jumps/falls via the velocity lookahead.
+    // Tiny vertical deadzone while walking on flat ground (skipped when peeking)
     if (
       smooth &&
       !this.camTransition &&
       p.onGround &&
       p.state !== 'dash' &&
-      Math.abs(pcy - (this.camY + VIEW_H / 2)) < CAM.groundDeadzone
+      Math.abs(this.camPeekY) < 0.2 &&
+      Math.abs(pcy + 2 - (this.camY + VIEW_H / 2)) < CAM.groundDeadzone
     ) {
-      ty = this.camY;
+      ty = this.camY + this.camDip;
     }
 
     // Single-room camera clamping: keeps the viewport strictly framed inside the active room
@@ -4009,6 +4489,15 @@ export class Game {
     let maxCamX = maxX;
     let minCamY = 0;
     let maxCamY = maxY;
+    // On Depth 0 (surface camp), smoothly keep the starry twilight horizon framed in the lower
+    // third until the player peeks down, enters the sunken cave, or drops into an underground cellar.
+    if (this.hasOpenSky && maxY > 44) {
+      const cellarT = clamp((pcy - 157) / 26, 0, 1);
+      const caveT = clamp((pcx - 56 * TILE) / (12 * TILE), 0, 1);
+      const peekT = clamp((this.camPeekY - 3) / 16, 0, 1);
+      const openT = Math.max(cellarT, caveT, peekT);
+      maxCamY = 44 + (maxY - 44) * openT;
+    }
     if (this.settings.roomCam && this.activeRoomId >= 0) {
       const rm = this.floor.rooms[this.activeRoomId];
       if (rm) {
@@ -4044,34 +4533,34 @@ export class Game {
       return;
     }
 
-    // Smooth, snappy Celeste/Metroid-style glide when crossing a doorway into a new room
+    // Steady, deliberate glide when crossing a doorway into a neighboring chamber
     if (this.camTransition) {
       const dx = cx - this.camX;
       const dy = cy - this.camY;
-      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) {
+      if (Math.abs(dx) < 0.8 && Math.abs(dy) < 0.8) {
         this.camX = cx;
         this.camY = cy;
         this.camTransition = false;
       } else {
-        this.camX += dx * 0.24;
-        this.camY += dy * 0.24;
+        const stepX = Math.abs(dx) < 1.2 ? dx : Math.sign(dx) * Math.max(1.2, Math.abs(dx) * 0.17);
+        const stepY = Math.abs(dy) < 1.2 ? dy : Math.sign(dy) * Math.max(1.2, Math.abs(dy) * 0.17);
+        this.camX += stepX;
+        this.camY += stepY;
       }
       return;
     }
 
     if (!smooth) {
-      // "classic" mode: simple fixed-rate follow
-      this.camX += (cx - this.camX) * 0.35;
-      this.camY += (cy - this.camY) * 0.35;
+      // Locked direct follow when smooth camera is toggled off
+      this.camX = cx;
+      this.camY = cy;
       return;
     }
-    // Stiff proportional follow: a firm base rate so the camera reacts the instant the hero
-    // moves (no soft start), a rate that grows with distance, and a hard cap on how far it
-    // may ever trail. That keeps the hero planted in frame instead of floating about.
+    // Firm, grounded follow: immediate response, tiny max lag, zero rubber-band float.
     let dx = cx - this.camX;
     let dy = cy - this.camY;
-    const kx = clamp(Math.abs(dx) * 0.08 + CAM.followBaseX, CAM.followBaseX, 0.65);
-    const ky = clamp(Math.abs(dy) * 0.07 + CAM.followBaseY, CAM.followBaseY, 0.6);
+    const kx = clamp(Math.abs(dx) * 0.1 + CAM.followBaseX, CAM.followBaseX, 0.78);
+    const ky = clamp(Math.abs(dy) * 0.09 + CAM.followBaseY, CAM.followBaseY, 0.75);
     this.camX += dx * kx;
     this.camY += dy * ky;
     const LAG_X = CAM.maxLagX;
@@ -4095,47 +4584,517 @@ export class Game {
     return false;
   }
 
-  /** Purely visual props (grass, stalactites, vines, crystals) scattered over the tile map. */
+  /** Purely visual micro-details scattered lovingly over floors, ceilings, corners & walls. */
   private buildDecor() {
     this.decor = [];
     this.emissiveDecor = [];
     const surface = this.floor.depth === 0;
     const biome = this.floor.theme.id;
+    const ownerOf = (tx: number, ty: number) =>
+      tx >= 0 && tx < this.lw && ty >= 0 && ty < this.lh ? this.secretTileOwner[ty * this.lw + tx] : -1;
+
     for (let ty = 1; ty < this.lh - 1; ty++) {
       for (let tx = 1; tx < this.lw - 1; tx++) {
         const ch = this.grid[ty][tx];
+        const wx = tx * TILE;
+        const wy = ty * TILE;
+        const h = hash(tx * 7 + 3, ty * 13 + 5);
+        const h2 = hash(tx * 19 + 1, ty * 23 + 11);
+        const seed = hash(tx * 3 + 11, ty * 5 + 7) * 100;
+
+        // Drape subtle mossy vines just beside illusory 'h' stone entrances as an organic tell!
+        if (ch === 'h' && this.grid[ty - 1][tx] === '#') {
+          const rightOpen = this.grid[ty][tx + 1] === '.';
+          const leftOpen = this.grid[ty][tx - 1] === '.';
+          if (rightOpen) this.decor.push({ x: (tx + 1) * TILE - 3, y: wy, kind: 'vine', seed: 73, secretId: ownerOf(tx + 1, ty) });
+          if (leftOpen) this.decor.push({ x: (tx - 1) * TILE + 2, y: wy, kind: 'vine', seed: 84, secretId: ownerOf(tx - 1, ty) });
+        }
+
         if (ch !== '#' && ch !== 'D') continue;
         const above = this.grid[ty - 1][tx];
         const below = this.grid[ty + 1][tx];
-        const h = hash(tx * 7 + 3, ty * 13 + 5);
-        const seed = hash(tx * 3 + 11, ty * 5 + 7) * 100;
-        const wx = tx * TILE;
-        const wy = ty * TILE;
+        const left = this.grid[ty][tx - 1];
+        const right = this.grid[ty][tx + 1];
 
+        // ---- Floor top micro-details ----
         if (above === '.') {
+          const sid = ownerOf(tx, ty - 1);
+          const srKind = sid >= 0 ? this.secretRooms[sid]?.kind : undefined;
           const openSky = surface && (this.backwall[ty - 1]?.[tx] ?? '.') === '.';
           if (openSky) {
-            if (h < 0.5) this.decor.push({ x: wx, y: wy, kind: 'grass', seed });
-            else if (h < 0.62) this.decor.push({ x: wx, y: wy, kind: 'flower', seed });
+            if (h < 0.44) this.decor.push({ x: wx, y: wy, kind: 'grass', seed, secretId: sid });
+            else if (h < 0.62) this.decor.push({ x: wx, y: wy, kind: 'clover', seed, secretId: sid });
+            else if (h < 0.78) this.decor.push({ x: wx, y: wy, kind: 'flower', seed, secretId: sid });
+            else if (h < 0.86) this.decor.push({ x: wx, y: wy, kind: 'pebble', seed, secretId: sid });
+          } else if (srKind === 'geode' && h < 0.42) {
+            const d: Decor = { x: wx, y: wy, kind: 'crystal', seed, secretId: sid };
+            this.decor.push(d);
+            this.emissiveDecor.push(d);
           } else if (ch === '#') {
-            if (biome === 'biolume' && h < 0.05) {
-              const d: Decor = { x: wx, y: wy, kind: 'crystal', seed };
+            if (biome === 'biolume' && h < 0.1) {
+              const d: Decor = { x: wx, y: wy, kind: 'crystal', seed, secretId: sid };
               this.decor.push(d);
               this.emissiveDecor.push(d);
-            } else if (biome === 'obsidian' && h < 0.035) {
-              const d: Decor = { x: wx, y: wy, kind: 'vent', seed };
+            } else if (biome === 'obsidian' && h < 0.065) {
+              const d: Decor = { x: wx, y: wy, kind: 'vent', seed, secretId: sid };
               this.decor.push(d);
               this.emissiveDecor.push(d);
+            } else if ((biome === 'moss' || biome === 'biolume' || biome === 'outpost') && h >= 0.1 && h < 0.165) {
+              this.decor.push({ x: wx, y: wy, kind: 'puddle', seed, secretId: sid });
+            } else if (h >= 0.165 && h < 0.25) {
+              this.decor.push({ x: wx, y: wy, kind: 'stalagmite', seed, secretId: sid });
+            } else if ((biome === 'catacombs' || srKind === 'crypt') && h >= 0.25 && h < 0.36) {
+              this.decor.push({ x: wx, y: wy, kind: 'bones', seed, secretId: sid });
+            } else if (h >= 0.78) {
+              this.decor.push({ x: wx, y: wy, kind: 'pebble', seed, secretId: sid });
+            }
+          } else if (ch === 'D') {
+            if (h < 0.09 || (srKind === 'crypt' && h < 0.25)) {
+              this.decor.push({ x: wx, y: wy, kind: 'bones', seed, secretId: sid });
             } else if (h < 0.15) {
-              this.decor.push({ x: wx, y: wy, kind: 'pebble', seed });
+              this.decor.push({ x: wx, y: wy, kind: 'pebble', seed, secretId: sid });
+            } else if (h > 0.93 && biome !== 'obsidian') {
+              this.decor.push({ x: wx, y: wy, kind: 'puddle', seed, secretId: sid });
             }
           }
-        } else if (below === '.' && ch === '#') {
-          if ((biome === 'moss' || biome === 'outpost') && h < 0.08) this.decor.push({ x: wx, y: wy + TILE, kind: 'vine', seed });
-          else if (h > 0.87) this.decor.push({ x: wx, y: wy + TILE, kind: 'stalactite', seed });
+        }
+
+        // ---- Ceiling hanging micro-details ----
+        if (below === '.') {
+          const sid = ownerOf(tx, ty + 1);
+          const openSky = surface && (this.backwall[ty + 1]?.[tx] ?? '.') === '.';
+          if (ch === '#') {
+            if ((biome === 'moss' || biome === 'outpost') && h < 0.13) {
+              this.decor.push({ x: wx, y: wy + TILE, kind: 'vine', seed, secretId: sid });
+            } else if ((biome === 'moss' || biome === 'outpost') && !openSky && h >= 0.13 && h < 0.2) {
+              this.decor.push({ x: wx, y: wy + TILE, kind: 'root', seed, secretId: sid });
+            } else if (biome === 'biolume' && h < 0.12) {
+              const d: Decor = { x: wx, y: wy + TILE, kind: 'glowthread', seed, secretId: sid };
+              this.decor.push(d);
+              this.emissiveDecor.push(d);
+            } else if (h > 0.8) {
+              this.decor.push({ x: wx, y: wy + TILE, kind: 'stalactite', seed, secretId: sid });
+            }
+          } else if (ch === 'D' && h < 0.1 && this.grid[ty + 2]?.[tx] === '.') {
+            this.decor.push({ x: wx, y: wy + TILE, kind: 'chain', seed, secretId: sid });
+          }
+
+          // Corner cobwebs nestled softly where ceilings meet vertical walls
+          const belowLeft = this.grid[ty + 1]?.[tx - 1];
+          const belowRight = this.grid[ty + 1]?.[tx + 1];
+          if (!openSky) {
+            if ((belowLeft === '#' || belowLeft === 'D') && h2 < 0.55) {
+              this.decor.push({ x: wx, y: wy + TILE, kind: 'cobweb', seed, side: -1, secretId: sid });
+            } else if ((belowRight === '#' || belowRight === 'D') && h2 < 0.55) {
+              this.decor.push({ x: wx, y: wy + TILE, kind: 'cobweb', seed, side: 1, secretId: sid });
+            }
+          }
+        }
+
+        // ---- Vertical wall shelf fungi / bracket mushrooms ----
+        if (ch === '#' && (biome === 'moss' || biome === 'biolume' || biome === 'outpost')) {
+          if (right === '.' && h2 > 0.91 && !(surface && (this.backwall[ty]?.[tx + 1] ?? '.') === '.')) {
+            const d: Decor = { x: wx + TILE, y: wy, kind: 'fungus', seed, side: 1, secretId: ownerOf(tx + 1, ty) };
+            this.decor.push(d);
+            if (biome === 'biolume') this.emissiveDecor.push(d);
+          } else if (left === '.' && h2 < 0.08 && !(surface && (this.backwall[ty]?.[tx - 1] ?? '.') === '.')) {
+            const d: Decor = { x: wx, y: wy, kind: 'fungus', seed, side: -1, secretId: ownerOf(tx - 1, ty) };
+            this.decor.push(d);
+            if (biome === 'biolume') this.emissiveDecor.push(d);
+          }
         }
       }
     }
+  }
+
+  private buildCrittersAndDrips() {
+    this.critters = [];
+    this.drips = [];
+    const biome = this.floor.theme.id;
+    const ownerOf = (tx: number, ty: number) =>
+      tx >= 0 && tx < this.lw && ty >= 0 && ty < this.lh ? this.secretTileOwner[ty * this.lw + tx] : -1;
+
+    // 1. Dripping water from a subset of ceiling stalactites (damp biomes)
+    if (biome !== 'obsidian') {
+      for (let i = 0; i < this.decor.length; i++) {
+        const d = this.decor[i];
+        if (d.kind !== 'stalactite') continue;
+        if (hash(d.x, d.y + 41) > 0.24) continue;
+        const len = 2 + Math.floor(d.seed % 4);
+        const startY = d.y + len + 1;
+        this.drips.push({
+          x: d.x + 3,
+          y: startY,
+          startY,
+          vy: 0,
+          wait: Math.floor(hash(d.x + 9, d.y) * 200) + 40,
+          seed: d.seed,
+          roomId: this.roomIdAtWorld(d.x + 3, startY),
+          secretId: d.secretId ?? -1,
+        });
+        if (this.drips.length >= 64) break;
+      }
+    }
+
+    // 2. Depth 0 surface fireflies + perched watchtower crow + cellar mice!
+    if (this.floor.depth === 0) {
+      for (let i = 0; i < 8; i++) {
+        const fx = (11 + i * 4.6) * TILE;
+        const fy = (14 + hash(i, 7) * 5) * TILE;
+        this.critters.push({
+          kind: 'firefly',
+          x: fx,
+          y: fy,
+          vx: 0,
+          vy: 0,
+          homeX: fx,
+          homeY: fy,
+          dir: 1,
+          phase: i * 1.4,
+          timer: 0,
+          scared: 0,
+          color: i % 3 === 0 ? '#a8ff9e' : '#ffe680',
+          roomId: -1,
+          secretId: -1,
+        });
+      }
+      // Perched twilight crow on upper watchtower rail (subtle wink, hops aside if startled!)
+      this.critters.push({
+        kind: 'crow',
+        x: 10 * TILE + 2,
+        y: 13 * TILE,
+        vx: 0,
+        vy: 0,
+        homeX: 10 * TILE + 2,
+        homeY: 13 * TILE,
+        dir: 1,
+        phase: 0,
+        timer: 80,
+        scared: 0,
+        color: '#222034',
+        roomId: -1,
+        secretId: -1,
+      });
+    }
+
+    // 3. Torch-orbiting tiny cave moths around select static torches
+    for (let i = 0; i < this.staticTorches.length; i++) {
+      if (i % 2 !== 0) continue;
+      const st = this.staticTorches[i];
+      this.critters.push({
+        kind: 'moth',
+        x: st.x + 4,
+        y: st.y - 2,
+        vx: 0,
+        vy: 0,
+        homeX: st.x,
+        homeY: st.y - 2,
+        dir: 1,
+        phase: st.seed,
+        timer: 0,
+        scared: 0,
+        color: '#e8dcc5',
+        roomId: st.roomId,
+        secretId: ownerOf(st.x >> 3, st.y >> 3),
+      });
+      if (this.critters.length > 26) break;
+    }
+
+    // 4. Tiny scuttling beetles & skittish cellar/crypt mice on floors
+    for (let i = 0; i < this.secretRooms.length; i++) {
+      const sr = this.secretRooms[i];
+      if (sr.kind === 'smuggler' || sr.kind === 'crypt' || sr.kind === 'miner') {
+        const mx = (sr.tx + Math.floor(sr.tw * 0.5)) * TILE;
+        const my = (sr.ty + sr.th) * TILE;
+        this.critters.push({
+          kind: 'mouse',
+          x: mx,
+          y: my,
+          vx: 0,
+          vy: 0,
+          homeX: mx,
+          homeY: my,
+          dir: i % 2 === 0 ? 1 : -1,
+          phase: i * 2.3,
+          timer: 40 + (i * 19) % 60,
+          scared: 0,
+          color: '#736d82',
+          roomId: sr.roomId,
+          secretId: sr.id,
+        });
+      } else if (sr.kind === 'geode') {
+        const fx = (sr.tx + sr.tw * 0.5) * TILE;
+        const fy = (sr.ty + sr.th * 0.5) * TILE;
+        this.critters.push({
+          kind: 'firefly',
+          x: fx,
+          y: fy,
+          vx: 0,
+          vy: 0,
+          homeX: fx,
+          homeY: fy,
+          dir: 1,
+          phase: i * 1.9,
+          timer: 0,
+          scared: 0,
+          color: this.floor.theme.shroomGlow.hex,
+          roomId: sr.roomId,
+          secretId: sr.id,
+        });
+      }
+    }
+
+    // Scatter harmless cave beetles across normal cavern pebbles
+    let beetles = 0;
+    for (let i = 0; i < this.decor.length && beetles < 14; i++) {
+      const d = this.decor[i];
+      if (d.kind !== 'pebble' || (d.secretId ?? -1) >= 0) continue;
+      if (hash(d.x + 5, d.y + 13) > 0.16) continue;
+      beetles++;
+      this.critters.push({
+        kind: 'beetle',
+        x: d.x + 3,
+        y: d.y,
+        vx: 0,
+        vy: 0,
+        homeX: d.x + 3,
+        homeY: d.y,
+        dir: beetles % 2 === 0 ? 1 : -1,
+        phase: d.seed,
+        timer: 30 + (beetles * 23) % 90,
+        scared: 0,
+        color: biome === 'biolume' ? '#4df0ff' : biome === 'obsidian' ? '#ff8533' : '#585c75',
+        roomId: this.roomIdAtWorld(d.x + 3, d.y - 2),
+        secretId: -1,
+      });
+    }
+  }
+
+  private updateDrips() {
+    const x0 = this.camX - 24;
+    const x1 = this.camX + VIEW_W + 24;
+    const y0 = this.camY - 40;
+    const y1 = this.camY + VIEW_H + 24;
+    for (let i = 0; i < this.drips.length; i++) {
+      const dr = this.drips[i];
+      if (dr.x < x0 || dr.x > x1 || dr.startY < y0 || dr.startY > y1) continue;
+      if (this.activeRoomId >= 0 && dr.roomId >= 0 && this.roomAlpha[dr.roomId] <= 0.1) continue;
+      if (dr.secretId >= 0 && this.secretAlpha[dr.secretId] <= 0.1) continue;
+      if (dr.wait > 0) {
+        dr.wait--;
+        continue;
+      }
+      dr.vy = Math.min(2.6, dr.vy + 0.085);
+      dr.y += dr.vy;
+      const tx = dr.x >> 3;
+      const ty = dr.y >> 3;
+      const ch = this.tileAt(tx, ty);
+      if (this.tileSolidFull(tx, ty) || ch === '=' || dr.y - dr.startY > 140) {
+        const hitY = ty * TILE;
+        const dropCol = this.floor.theme.id === 'biolume' ? '#8ef7ff' : '#8ec4e6';
+        this.particles.push({
+          x: dr.x - 1,
+          y: hitY - 1,
+          vx: -0.35,
+          vy: -0.5,
+          life: 10,
+          max: 10,
+          color: dropCol,
+          size: 1,
+          grav: 0.09,
+        });
+        this.particles.push({
+          x: dr.x + 1,
+          y: hitY - 1,
+          vx: 0.35,
+          vy: -0.5,
+          life: 10,
+          max: 10,
+          color: dropCol,
+          size: 1,
+          grav: 0.09,
+        });
+        dr.y = dr.startY;
+        dr.vy = 0;
+        dr.wait = 110 + Math.floor(Math.random() * 190);
+      }
+    }
+  }
+
+  private drawDrips(ctx: CanvasRenderingContext2D) {
+    const col = this.floor.theme.id === 'biolume' ? '#8ef7ff' : '#8ec4e6';
+    for (let i = 0; i < this.drips.length; i++) {
+      const dr = this.drips[i];
+      if (this.activeRoomId >= 0 && dr.roomId >= 0 && this.roomAlpha[dr.roomId] <= 0.1) continue;
+      if (dr.secretId >= 0 && this.secretAlpha[dr.secretId] <= 0.1) continue;
+      if (dr.x < this.camX - 4 || dr.x > this.camX + VIEW_W + 4) continue;
+      if (dr.wait > 0) {
+        // Tiny bead swelling right before dropping
+        if (dr.wait < 18) {
+          ctx.fillStyle = col;
+          ctx.globalAlpha = 0.65;
+          ctx.fillRect(dr.x, dr.startY - 1, 1, 1);
+        }
+        continue;
+      }
+      ctx.fillStyle = col;
+      ctx.globalAlpha = 0.78;
+      ctx.fillRect(Math.round(dr.x), Math.round(dr.y), 1, dr.vy > 1.3 ? 2 : 1);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  private updateCritters() {
+    const pcx = this.p.x + this.p.w * 0.5;
+    const pcy = this.p.y + this.p.h * 0.5;
+    const x0 = this.camX - 36;
+    const x1 = this.camX + VIEW_W + 36;
+    const y0 = this.camY - 36;
+    const y1 = this.camY + VIEW_H + 36;
+
+    for (let i = 0; i < this.critters.length; i++) {
+      const c = this.critters[i];
+      if (c.homeX < x0 || c.homeX > x1 || c.homeY < y0 || c.homeY > y1) continue;
+      if (this.activeRoomId >= 0 && c.roomId >= 0 && this.roomAlpha[c.roomId] <= 0.05) continue;
+      if (c.secretId >= 0 && this.secretAlpha[c.secretId] <= 0.05) continue;
+
+      if (c.kind === 'firefly') {
+        c.phase += 0.035;
+        c.x = c.homeX + Math.sin(c.phase * 0.9) * 14 + Math.cos(c.phase * 0.37) * 6;
+        c.y = c.homeY + Math.cos(c.phase * 1.15) * 7;
+      } else if (c.kind === 'moth') {
+        c.phase += 0.095;
+        c.x = c.homeX + Math.sin(c.phase) * 7;
+        c.y = c.homeY + Math.sin(c.phase * 2.1) * 3.5;
+      } else if (c.kind === 'beetle' || c.kind === 'mouse') {
+        const dx = c.x - pcx;
+        const dy = c.y - pcy;
+        const dist = Math.hypot(dx, dy);
+        if (dist < (c.kind === 'mouse' ? 36 : 22) && Math.abs(dy) < 18) {
+          c.scared = 45;
+          c.dir = dx >= 0 ? 1 : -1;
+        } else if (c.scared > 0) {
+          c.scared--;
+        }
+        c.timer--;
+        if (c.scared > 0) {
+          const spd = c.kind === 'mouse' ? 0.95 : 0.48;
+          const nx = c.x + c.dir * spd;
+          const floorTx = Math.floor(nx / TILE);
+          const floorTy = Math.floor(c.y / TILE);
+          const wallTx = Math.floor((nx + c.dir * 2) / TILE);
+          if (
+            (this.tileSolidFull(floorTx, floorTy) || this.tileAt(floorTx, floorTy) === '=') &&
+            !this.tileSolidFull(wallTx, floorTy - 1) &&
+            Math.abs(nx - c.homeX) < 42
+          ) {
+            c.x = nx;
+          } else {
+            c.dir = -c.dir;
+          }
+        } else if (c.timer <= 0) {
+          c.timer = 45 + Math.floor(Math.random() * 85);
+          if (Math.random() < 0.45) c.dir = Math.random() < 0.5 ? -1 : 1;
+          c.vx = Math.random() < 0.55 ? c.dir * (c.kind === 'mouse' ? 0.28 : 0.16) : 0;
+        } else if (c.vx !== 0) {
+          const nx = c.x + c.vx;
+          const floorTx = Math.floor(nx / TILE);
+          const floorTy = Math.floor(c.y / TILE);
+          if (
+            this.tileSolidFull(floorTx, floorTy) &&
+            !this.tileSolidFull(floorTx, floorTy - 1) &&
+            Math.abs(nx - c.homeX) < 22
+          ) {
+            c.x = nx;
+          } else {
+            c.vx = 0;
+            c.dir = -c.dir;
+          }
+        }
+      } else if (c.kind === 'crow') {
+        if (c.scared === 0) {
+          c.dir = pcx >= c.x ? 1 : -1;
+          if (Math.hypot(pcx - c.x, pcy - c.y) < 18) {
+            c.scared = 1;
+            c.vx = 0.7;
+            c.vy = -1.1;
+          }
+        } else if (c.scared === 1) {
+          c.x += c.vx;
+          c.y += c.vy;
+          c.vy -= 0.015;
+          if (c.y < -20) c.scared = 2;
+        }
+      }
+    }
+  }
+
+  private drawCritters(ctx: CanvasRenderingContext2D, emissiveOnly: boolean) {
+    for (let i = 0; i < this.critters.length; i++) {
+      const c = this.critters[i];
+      if (c.scared === 2) continue;
+      if (this.activeRoomId >= 0 && c.roomId >= 0 && this.roomAlpha[c.roomId] <= 0.08) continue;
+      if (c.secretId >= 0 && this.secretAlpha[c.secretId] <= 0.1) continue;
+      const rx = Math.round(c.x);
+      const ry = Math.round(c.y);
+      if (rx < this.camX - 8 || rx > this.camX + VIEW_W + 8 || ry < this.camY - 8 || ry > this.camY + VIEW_H + 8) continue;
+
+      if (c.kind === 'firefly') {
+        if (!emissiveOnly) continue;
+        const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(this.frame * 0.1 + c.phase * 2));
+        ctx.globalAlpha = pulse * 0.9;
+        ctx.fillStyle = c.color;
+        ctx.fillRect(rx, ry, 1, 1);
+        ctx.globalAlpha = pulse * 0.22;
+        ctx.fillRect(rx - 1, ry, 3, 1);
+        ctx.fillRect(rx, ry - 1, 1, 3);
+      } else if (c.kind === 'moth') {
+        if (emissiveOnly) continue;
+        const flap = ((this.frame >> 1) + i) & 1;
+        ctx.fillStyle = c.color;
+        ctx.fillRect(rx, ry, flap ? 2 : 1, 1);
+      } else if (c.kind === 'beetle') {
+        if (emissiveOnly) {
+          if (this.floor.theme.id === 'biolume') {
+            ctx.fillStyle = '#4df0ff';
+            ctx.globalAlpha = 0.65;
+            ctx.fillRect(rx, ry - 1, 1, 1);
+          }
+          continue;
+        }
+        ctx.fillStyle = c.color;
+        ctx.fillRect(rx, ry - 1, 2, 1);
+      } else if (c.kind === 'mouse') {
+        if (emissiveOnly) continue;
+        ctx.fillStyle = c.color;
+        ctx.fillRect(rx - 1, ry - 2, 3, 2);
+        ctx.fillStyle = '#f2a6b8';
+        ctx.fillRect(c.dir > 0 ? rx + 2 : rx - 2, ry - 1, 1, 1); // tiny nose
+        ctx.fillRect(c.dir > 0 ? rx - 2 : rx + 2, ry - 1, 1, 1); // tiny tail
+      } else if (c.kind === 'crow') {
+        if (emissiveOnly) continue;
+        const blink = (this.frame + 17) % 150 < 6;
+        const fly = c.scared === 1;
+        const wing = ((this.frame >> 2) & 1) !== 0;
+        ctx.fillStyle = '#1b1a2b';
+        ctx.fillRect(rx, ry - 4, 4, 3);
+        ctx.fillRect(c.dir > 0 ? rx + 2 : rx, ry - 5, 2, 2);
+        if (fly) {
+          ctx.fillRect(rx - 2, ry - (wing ? 6 : 3), 8, 1);
+        } else {
+          ctx.fillStyle = '#5c4d3d';
+          ctx.fillRect(rx + 1, ry - 1, 1, 1);
+          ctx.fillRect(rx + 3, ry - 1, 1, 1);
+        }
+        ctx.fillStyle = '#d9a441';
+        ctx.fillRect(c.dir > 0 ? rx + 4 : rx - 1, ry - 4, 1, 1); // beak
+        if (!blink) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(c.dir > 0 ? rx + 3 : rx, ry - 5, 1, 1);
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
   }
 
   private drawDecor(ctx: CanvasRenderingContext2D, emissiveOnly = false) {
@@ -4144,14 +5103,14 @@ export class Game {
     const th = this.floor.theme;
     const x0 = this.camX - 12;
     const x1 = this.camX + VIEW_W + 12;
-    const y0 = this.camY - 18;
+    const y0 = this.camY - 22;
     const y1 = this.camY + VIEW_H + 12;
     const hasRooms = this.activeRoomId >= 0;
     const pl = this.p;
     const alive = pl.state !== 'dead';
     const pcx = pl.x + pl.w / 2;
     const feet = pl.y + pl.h;
-    const pdir = Math.abs(pl.vx) > 0.3 ? Math.sign(pl.vx) : 0;
+    const pdir = Math.abs(pl.vx) > 0.25 ? Math.sign(pl.vx) : 0;
     const brush = (d: Decor, near: boolean, cx: number) => {
       const target = near ? (pdir !== 0 ? pdir : cx >= pcx ? 1 : -1) : 0;
       const cur = d.bend ?? 0;
@@ -4163,12 +5122,20 @@ export class Game {
     const lim = (v: number) => (v > 1 ? 1 : v < -1 ? -1 : v);
     for (let di = 0; di < list.length; di++) {
       const d = list[di];
-      if (!emissiveOnly && (d.kind === 'stalactite' || d.kind === 'pebble')) continue; // baked into tileLayer!
+      if (
+        !emissiveOnly &&
+        (d.kind === 'stalactite' || d.kind === 'stalagmite' || d.kind === 'pebble' || d.kind === 'bones' || d.kind === 'root')
+      ) {
+        continue; // baked into tileLayer!
+      }
+      if (d.torn) continue;
       const x = d.x;
       const y = d.y;
       if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+      const sv = this.secretVisById(d.secretId);
+      if (sv <= 0.04) continue;
       if (hasRooms && this.roomAlphaAt(x + 4, y - 1) <= (emissiveOnly ? 0.25 : 0.02)) continue;
-      if (emissiveOnly && !hasRooms && x >= 62 * TILE && this.p.x < 48 * TILE) continue;
+      if (emissiveOnly && !hasRooms && x >= 67 * TILE && this.p.x < 52 * TILE) continue;
       switch (d.kind) {
         case 'grass': {
           const sway = Math.sin(this.frame * 0.05 + d.seed) > 0.6 ? 1 : 0;
@@ -4179,48 +5146,112 @@ export class Game {
           ctx.fillRect(x + 4, y - 1, 1, 1);
           ctx.fillStyle = '#63c46a';
           ctx.fillRect(x + 2, y - 1, 1, 1);
-          // a trodden blade leans over and loses a pixel of height
           if (b !== 0) ctx.fillRect(x + 2 + b, y - 2, 1, 1);
           else ctx.fillRect(x + 2 + sway, y - 3, 1, 2);
           ctx.fillRect(x + 5, y - 1, 1, 1);
           ctx.fillRect(x + 5 + b, y - 2, 1, 1);
           break;
         }
+        case 'clover': {
+          const b = brush(d, alive && Math.abs(feet - y) <= 3 && Math.abs(pcx - (x + 4)) < 5, x + 4);
+          ctx.fillStyle = '#2f7a48';
+          ctx.fillRect(x + 1 + b, y - 1, 5, 1);
+          ctx.fillStyle = '#4fb86a';
+          ctx.fillRect(x + 2 + b, y - 2, 1, 1);
+          ctx.fillRect(x + 4 + b, y - 2, 1, 1);
+          if (d.seed > 65) {
+            ctx.fillStyle = '#d8ffe0';
+            ctx.fillRect(x + 3 + b, y - 2, 1, 1);
+          }
+          break;
+        }
         case 'flower': {
           const b = brush(d, alive && Math.abs(feet - y) <= 3 && Math.abs(pcx - (x + 3)) < 6, x + 3);
-          const dip = b !== 0 ? 1 : 0; // the head nods down as the stem is pushed over
+          const dip = b !== 0 ? 1 : 0;
           ctx.fillStyle = '#3f8f4e';
           ctx.fillRect(x + 3, y - 1, 1, 1);
           ctx.fillRect(x + 3 + b, y - 3 + dip, 1, 2 - dip);
-          ctx.fillStyle = d.seed > 50 ? '#ffe066' : '#ff9ec4';
+          ctx.fillStyle = d.seed > 66 ? '#ffe066' : d.seed > 33 ? '#ff9ec4' : '#9ee3ff';
           ctx.fillRect(x + 2 + b, y - 5 + dip, 3, 2);
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(x + 3 + b, y - 5 + dip, 1, 1);
           break;
         }
-        case 'stalactite': {
-          const len = 2 + Math.floor(d.seed % 4);
-          ctx.fillStyle = th.stone;
-          ctx.fillRect(x + 1, y, 6, 1);
-          ctx.fillRect(x + 2, y + 1, 4, Math.max(1, len - 1));
-          ctx.fillStyle = th.stoneLight;
-          ctx.fillRect(x + 2, y + 1, 1, Math.max(1, len - 1));
-          ctx.fillStyle = th.stoneDark;
-          ctx.fillRect(x + 3, y + len, 1, 1);
+        case 'puddle': {
+          const shimmer = ((this.frame >> 4) + (d.seed | 0)) % 5 === 0;
+          ctx.fillStyle = th.id === 'biolume' ? '#2c7e96' : '#3a5d7d';
+          ctx.fillRect(x + 1, y - 1, 6, 1);
+          ctx.fillStyle = th.id === 'biolume' ? '#8ef7ff' : '#9cc8e8';
+          ctx.fillRect(x + 2 + (shimmer ? 2 : 0), y - 1, 2, 1);
           break;
         }
-        case 'pebble': {
-          ctx.fillStyle = th.stoneLight;
-          ctx.fillRect(x + 2, y - 1, 2, 1);
-          ctx.fillStyle = th.stone;
-          ctx.fillRect(x + 1, y - 1, 1, 1);
-          ctx.fillRect(x + 5, y - 1, 1, 1);
+        case 'cobweb': {
+          const s = d.side ?? -1;
+          ctx.globalAlpha = 0.42 * sv;
+          ctx.fillStyle = '#d4cfe3';
+          if (s < 0) {
+            ctx.fillRect(x, y, 6, 1);
+            ctx.fillRect(x, y + 1, 1, 5);
+            ctx.fillRect(x + 1, y + 1, 1, 1);
+            ctx.fillRect(x + 2, y + 2, 1, 1);
+            ctx.fillRect(x + 3, y + 1, 1, 1);
+            ctx.fillRect(x + 1, y + 3, 1, 1);
+          } else {
+            ctx.fillRect(x + 2, y, 6, 1);
+            ctx.fillRect(x + 7, y + 1, 1, 5);
+            ctx.fillRect(x + 6, y + 1, 1, 1);
+            ctx.fillRect(x + 5, y + 2, 1, 1);
+            ctx.fillRect(x + 4, y + 1, 1, 1);
+            ctx.fillRect(x + 6, y + 3, 1, 1);
+          }
+          ctx.globalAlpha = 1;
+          break;
+        }
+        case 'chain': {
+          const len = 7 + Math.floor(d.seed % 9);
+          const sway = Math.sin(this.frame * 0.03 + d.seed) > 0.6 ? 1 : 0;
+          const b = brush(d, alive && Math.abs(pcx - (x + 3)) < 5 && pl.y < y + len && feet > y + 2, x + 3);
+          const mid = lim(sway + b);
+          for (let i = 0; i < len; i++) {
+            const ox = i > 6 ? mid : i > 3 ? (b !== 0 ? b : 0) : 0;
+            ctx.fillStyle = (i & 1) === 0 ? '#5d657a' : '#353a4a';
+            ctx.fillRect(x + 3 + ox, y + i, (i & 1) === 0 ? 2 : 1, 1);
+          }
+          break;
+        }
+        case 'fungus': {
+          const s = d.side ?? 1;
+          const cap = th.id === 'biolume' ? th.shroomGlow.hex : '#c98a55';
+          const hi = th.id === 'biolume' ? '#ffffff' : '#f0c692';
+          if (emissiveOnly) {
+            ctx.globalAlpha = (0.45 + 0.35 * Math.sin(this.frame * 0.07 + d.seed)) * sv;
+            ctx.fillStyle = cap;
+            ctx.fillRect(s > 0 ? x : x - 3, y + 2, 3, 1);
+            ctx.fillRect(s > 0 ? x : x - 2, y + 5, 2, 1);
+            ctx.globalAlpha = 1;
+          } else {
+            ctx.fillStyle = cap;
+            ctx.fillRect(s > 0 ? x : x - 3, y + 2, 3, 1);
+            ctx.fillRect(s > 0 ? x : x - 2, y + 5, 2, 1);
+            ctx.fillStyle = hi;
+            ctx.fillRect(s > 0 ? x + 1 : x - 2, y + 2, 1, 1);
+          }
+          break;
+        }
+        case 'glowthread': {
+          const len = 5 + Math.floor(d.seed % 7);
+          ctx.globalAlpha = (0.35 + 0.35 * Math.sin(this.frame * 0.07 + d.seed)) * sv;
+          ctx.fillStyle = '#4df0ff';
+          ctx.fillRect(x + 3, y, 1, len);
+          ctx.globalAlpha = 0.85 * sv;
+          ctx.fillStyle = '#d6ffff';
+          ctx.fillRect(x + 3, y + len, 1, 1);
+          ctx.globalAlpha = 1;
           break;
         }
         case 'vine': {
           const sway = Math.sin(this.frame * 0.04 + d.seed) > 0.5 ? 1 : 0;
-          const len = 4 + Math.floor(d.seed % 5);
-          // hanging vines swing aside when the hero pushes through them
+          const len = 5 + Math.floor(d.seed % 6);
           const b = brush(d, alive && Math.abs(pcx - (x + 3)) < 5 && pl.y < y + len && feet > y + 2, x + 3);
           const mid = lim(sway + b);
           const tip = mid + (len > 5 ? b : 0);
@@ -4233,17 +5264,18 @@ export class Game {
           break;
         }
         case 'crystal': {
-          ctx.globalAlpha = 0.6 + 0.4 * Math.sin(this.frame * 0.08 + d.seed);
+          ctx.globalAlpha = (0.6 + 0.4 * Math.sin(this.frame * 0.08 + d.seed)) * sv;
           ctx.fillStyle = th.shroomGlow.hex;
           ctx.fillRect(x + 3, y - 4, 2, 4);
           ctx.fillRect(x + 2, y - 2, 1, 2);
           ctx.fillRect(x + 5, y - 3, 1, 3);
-          ctx.globalAlpha = 1;
+          ctx.globalAlpha = sv;
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(x + 3, y - 4, 1, 1);
           break;
         }
         case 'vent': {
+          ctx.globalAlpha = sv;
           ctx.fillStyle = '#1a0a0f';
           ctx.fillRect(x + 1, y - 1, 6, 1);
           ctx.fillStyle = '#ff6a1f';
@@ -4314,7 +5346,7 @@ export class Game {
         vis = this.roomAlphaAt(m.x, m.y);
         if (vis <= 0.1) continue;
       }
-      if (emissive && this.isOpaqueTile(m.x >> 3, m.y >> 3)) continue;
+      if (emissive && (this.isOpaqueTile(m.x >> 3, m.y >> 3) || this.secretVisAtWorld(m.x, m.y) <= 0.1)) continue;
       const fade = Math.min(1, m.life / 60, (m.max - m.life) / 60);
       const blink = emissive ? 0.55 + 0.45 * Math.sin(this.frame * 0.09 + m.phase) : 1;
       ctx.globalAlpha = Math.max(0, fade * blink * (emissive ? 0.9 : 0.5) * vis);
@@ -4342,10 +5374,11 @@ export class Game {
       if (wx < cx0 || wx > cx1 || wy < cy0 || wy > cy1) continue;
       const dx = wx + 4 - pcx;
       const dy = wy + 4 - pcy;
-      const near = dx * dx + dy * dy < 72 * 72;
+      // Only float an icon for the station directly beside the player (reduces camp UI clutter!)
+      const near = dx * dx + dy * dy < 24 * 24;
       if (!near && !(mt.ch === 'E' && this.floorCleared)) continue;
-      const bob = Math.round(Math.sin(this.frame * 0.08 + mt.tx) * 1.5);
-      drawIcon(ctx, mt.icon, wx, wy - 14 + bob, 1);
+      const bob = Math.round(Math.sin(this.frame * 0.08 + mt.tx) * 1);
+      drawIcon(ctx, mt.icon, wx, wy - 13 + bob, 1);
     }
   }
 
@@ -4456,10 +5489,30 @@ export class Game {
     const x = tx * TILE;
     const y = ty * TILE;
 
-    const isStaticOpaque = ch === '#' || ch === 'D' || Boolean(ORE_MAP[ch]);
-    // Recessed subterranean backwall behind all non-static-opaque tiles (including crumble blocks & crates)
+    const isStaticOpaque =
+      ch === '#' || ch === 'D' || ch === 'w' || ch === 'W' || ch === 'h' || ch === 'H' || Boolean(ORE_MAP[ch]);
+    // Recessed subterranean backwall behind all non-static-opaque tiles with contact AO & tiny embedded fossils
     if (bw && bw !== '.' && !isStaticOpaque) {
-      if (bw === 'd') {
+      const h1 = hash(tx * 3 + 1, ty * 5 + 7);
+      const h2 = hash(tx * 11 + 3, ty * 13 + 2);
+      if (bw === 't') {
+        // Warm timber cellar / mine support planking with wood grain & iron rivets
+        ctx.fillStyle = '#261810';
+        ctx.fillRect(x, y, TILE, TILE);
+        ctx.fillStyle = '#332016';
+        ctx.fillRect(x + 1, y, 2, TILE);
+        ctx.fillRect(x + 5, y, 2, TILE);
+        ctx.fillStyle = '#1b100b';
+        ctx.fillRect(x + 3, y, 1, TILE);
+        ctx.fillRect(x + 7, y, 1, TILE);
+        if ((ty & 3) === 0) {
+          ctx.fillStyle = '#3d271a';
+          ctx.fillRect(x, y + 2, TILE, 2);
+          ctx.fillStyle = '#5d657a';
+          ctx.fillRect(x + 1, y + 2, 1, 1);
+          ctx.fillRect(x + 6, y + 2, 1, 1);
+        }
+      } else if (bw === 'd') {
         ctx.fillStyle = th.brickDark;
         ctx.fillRect(x, y, TILE, TILE);
         ctx.fillStyle = '#191324';
@@ -4467,24 +5520,117 @@ export class Game {
         const off = (ty & 1) * 4;
         ctx.fillRect(x + ((3 + off) & 7), y, 1, 3);
         ctx.fillRect(x + ((7 + off) & 7), y + 4, 1, 4);
+        // Subtle weathered brick variance & occasional mossy mortar / iron ring
+        if (h1 > 0.8) {
+          ctx.fillStyle = shade(th.brickDark, 0.16);
+          ctx.fillRect(x + 1, y + 4, 3, 2);
+        } else if (h1 < 0.08) {
+          ctx.fillStyle = '#120d1c';
+          ctx.fillRect(x + 2, y + 1, 4, 2); // recessed missing masonry brick
+        } else if (h2 > 0.94 && (th.id === 'moss' || th.id === 'outpost')) {
+          ctx.fillStyle = '#244f34';
+          ctx.fillRect(x + 2, y + 3, 3, 1);
+          ctx.fillRect(x + 3, y + 4, 1, 2);
+        } else if (h2 < 0.03) {
+          ctx.fillStyle = '#4e566b'; // tiny rusted wall ring
+          ctx.fillRect(x + 3, y + 4, 2, 2);
+        }
       } else {
         ctx.fillStyle = th.stoneDark;
         ctx.fillRect(x, y, TILE, TILE);
-        const h1 = hash(tx * 3, ty * 5);
-        if (h1 > 0.62) {
+        if (h1 > 0.56) {
           ctx.fillStyle = th.bgMid;
-          ctx.fillRect(x + Math.floor(h1 * 5), y + ((tx + ty) & 3) + 1, 2, 1);
-        } else if (h1 < 0.22) {
-          ctx.fillStyle = th.stone;
-          ctx.fillRect(x + 2, y + Math.floor(h1 * 20) + 1, 1, 1);
+          ctx.fillRect(x + Math.floor(h1 * 4), y + ((tx + ty) & 3) + 1, 3, 1);
+        } else if (h1 < 0.24) {
+          ctx.fillStyle = shade(th.stone, -0.35);
+          ctx.fillRect(x + 2, y + Math.floor(h1 * 20) + 1, 2, 1);
+        }
+        // Subtle distant rock fissure
+        if (h2 > 0.92) {
+          ctx.fillStyle = th.bgDark;
+          ctx.fillRect(x + 2, y + 1, 1, 2);
+          ctx.fillRect(x + 3, y + 3, 1, 3);
+        } else if (h2 < 0.018) {
+          // Rare tiny spiral fossil embedded in the ancient limestone!
+          ctx.fillStyle = shade(th.stoneLight, -0.25);
+          ctx.fillRect(x + 2, y + 2, 3, 1);
+          ctx.fillRect(x + 5, y + 3, 1, 2);
+          ctx.fillRect(x + 2, y + 5, 3, 1);
+          ctx.fillRect(x + 2, y + 3, 1, 2);
+          ctx.fillRect(x + 3, y + 4, 1, 1);
         }
       }
+      // Subtle ambient occlusion shadow rims against adjacent solid rock/brick for rich pixel depth
+      ctx.fillStyle = '#07050c';
+      ctx.globalAlpha = 0.28;
+      if (this.isOpaqueTile(tx, ty - 1)) ctx.fillRect(x, y, TILE, 2);
+      if (this.isOpaqueTile(tx, ty + 1)) ctx.fillRect(x, y + TILE - 1, TILE, 1);
+      if (this.isOpaqueTile(tx - 1, ty)) ctx.fillRect(x, y, 1, TILE);
+      if (this.isOpaqueTile(tx + 1, ty)) ctx.fillRect(x + TILE - 1, y, 1, TILE);
+      ctx.globalAlpha = 1;
     }
 
     if (ch === '#') {
       this.drawStoneTile(ctx, x, y, tx, ty, th.stone, th.stoneLight, th.stoneDark, false);
     } else if (ch === 'D') {
       this.drawStoneTile(ctx, x, y, tx, ty, th.brick, th.brickLight, th.brickDark, true);
+    } else if (ch === 'w' || ch === 'W') {
+      // Cracked breakable secret wall — blends in naturally with a crisp jagged fissure tell!
+      const isBrick = ch === 'W';
+      this.drawStoneTile(
+        ctx,
+        x,
+        y,
+        tx,
+        ty,
+        isBrick ? th.brick : th.stone,
+        isBrick ? th.brickLight : th.stoneLight,
+        isBrick ? th.brickDark : th.stoneDark,
+        isBrick
+      );
+      const dmg = this.secretWallDamage.get(ty * this.lw + tx) ?? 0;
+      ctx.fillStyle = '#0b0812';
+      // Diagonal fracture line + top grass/moss notch & pale chipped edge so observant explorers can spot it!
+      if (!this.isOpaqueTile(tx, ty - 1)) {
+        ctx.fillRect(x + 2, y, 2, 1);
+        ctx.fillRect(x + 5, y, 1, 1);
+      }
+      ctx.fillRect(x + 2, y + 1, 1, 2);
+      ctx.fillRect(x + 3, y + 2, 1, 2);
+      ctx.fillRect(x + 4, y + 4, 2, 1);
+      ctx.fillRect(x + 5, y + 5, 1, 2);
+      ctx.fillRect(x + 2, y + 4, 2, 1);
+      ctx.fillStyle = isBrick ? shade(th.brickLight, 0.25) : shade(th.stoneLight, 0.25);
+      ctx.fillRect(x + 1, y + 1, 1, 1);
+      ctx.fillRect(x + 4, y + 3, 1, 1);
+      ctx.fillRect(x + 3, y + 5, 1, 1);
+      if (dmg > 0) {
+        // Heavily shattered after 1 hit!
+        ctx.fillStyle = '#050308';
+        ctx.fillRect(x + 1, y + 3, 6, 1);
+        ctx.fillRect(x + 3, y, 1, 7);
+        ctx.fillRect(x + 5, y + 2, 2, 2);
+      }
+    } else if (ch === 'h' || ch === 'H') {
+      // Illusory passable secret wall — slightly paler/softer mortar shimmer along its exposed edge!
+      const isBrick = ch === 'H';
+      this.drawStoneTile(
+        ctx,
+        x,
+        y,
+        tx,
+        ty,
+        shade(isBrick ? th.brick : th.stone, -0.06),
+        shade(isBrick ? th.brickLight : th.stoneLight, 0.1),
+        isBrick ? th.brickDark : th.stoneDark,
+        isBrick
+      );
+      // Tiny subtle vertical/pebble seam discontinuity
+      ctx.fillStyle = '#ffe9a8';
+      ctx.globalAlpha = 0.16;
+      if (!this.isOpaqueTile(tx - 1, ty)) ctx.fillRect(x, y + 1, 1, 6);
+      if (!this.isOpaqueTile(tx + 1, ty)) ctx.fillRect(x + TILE - 1, y + 1, 1, 6);
+      ctx.globalAlpha = 1;
     } else if (ORE_MAP[ch]) {
       this.drawStoneTile(ctx, x, y, tx, ty, th.stone, th.stoneLight, th.stoneDark, false);
       const info = MATERIAL_INFO[ORE_MAP[ch].mat];
@@ -4496,13 +5642,32 @@ export class Game {
       ctx.fillRect(x + 2, y + 2, 1, 1);
       ctx.fillRect(x + 5, y + 4, 1, 1);
     } else if (ch === '=') {
-      ctx.fillStyle = '#8c5832';
+      // Handcrafted nailed wooden bridge planks with grain variance & end braces
+      ctx.fillStyle = '#754626';
       ctx.fillRect(x, y, TILE, 2);
       ctx.fillStyle = '#ba7c49';
       ctx.fillRect(x, y, TILE, 1);
-      ctx.fillStyle = '#4d2d18';
+      ctx.fillStyle = '#d49863';
+      ctx.fillRect(x + ((tx * 3) & 3), y, 3, 1);
+      // Plank seam & iron nail heads
+      ctx.fillStyle = '#472814';
+      ctx.fillRect(x + 3, y, 1, 2);
       ctx.fillRect(x + 1, y + 2, 1, 2);
       ctx.fillRect(x + 6, y + 2, 1, 2);
+      ctx.fillStyle = '#9aa6bf';
+      ctx.fillRect(x + 1, y, 1, 1);
+      ctx.fillRect(x + 6, y, 1, 1);
+      // Slight hanging rope knot at unsupported platform ends
+      const lCh = this.tileAt(tx - 1, ty);
+      const rCh = this.tileAt(tx + 1, ty);
+      if (lCh === '.') {
+        ctx.fillStyle = '#5c3c22';
+        ctx.fillRect(x, y + 2, 1, 3);
+      }
+      if (rCh === '.') {
+        ctx.fillStyle = '#5c3c22';
+        ctx.fillRect(x + 7, y + 2, 1, 3);
+      }
     } else if (ch === '^') {
       const hs = [3, 6, 5, 3];
       for (let c = 0; c < TILE; c++) {
@@ -4526,8 +5691,16 @@ export class Game {
     const th = this.floor.theme;
     for (let i = 0; i < this.decor.length; i++) {
       const d = this.decor[i];
-      if (d.kind !== 'stalactite' && d.kind !== 'pebble') continue;
-      if (d.x + TILE < rx || d.x > rx + rw || d.y + 8 < ry || d.y - 4 > ry + rh) continue;
+      if (
+        d.kind !== 'stalactite' &&
+        d.kind !== 'stalagmite' &&
+        d.kind !== 'pebble' &&
+        d.kind !== 'bones' &&
+        d.kind !== 'root'
+      ) {
+        continue;
+      }
+      if (d.x + TILE < rx || d.x > rx + rw || d.y + 8 < ry || d.y - 6 > ry + rh) continue;
       const x = d.x;
       const y = d.y;
       if (d.kind === 'stalactite') {
@@ -4539,6 +5712,33 @@ export class Game {
         ctx.fillRect(x + 2, y + 1, 1, Math.max(1, len - 1));
         ctx.fillStyle = th.stoneDark;
         ctx.fillRect(x + 3, y + len, 1, 1);
+      } else if (d.kind === 'stalagmite') {
+        const len = 2 + Math.floor(d.seed % 3);
+        ctx.fillStyle = th.stoneDark;
+        ctx.fillRect(x + 1, y - 1, 5, 1);
+        ctx.fillStyle = th.stone;
+        ctx.fillRect(x + 2, y - len, 3, len);
+        ctx.fillStyle = th.stoneLight;
+        ctx.fillRect(x + 2, y - len, 1, Math.max(1, len - 1));
+        ctx.fillRect(x + 3, y - len - 1, 1, 1);
+      } else if (d.kind === 'root') {
+        const len = 3 + Math.floor(d.seed % 4);
+        ctx.fillStyle = '#52341e';
+        ctx.fillRect(x + 2, y, 1, len);
+        ctx.fillRect(x + 3, y + 2, 1, Math.max(1, len - 2));
+        ctx.fillStyle = '#754b2c';
+        ctx.fillRect(x + 5, y, 1, Math.max(2, len - 1));
+      } else if (d.kind === 'bones') {
+        ctx.fillStyle = '#b8b09e';
+        ctx.fillRect(x + 1, y - 1, 3, 1);
+        ctx.fillRect(x + 5, y - 1, 2, 1);
+        if (d.seed > 55) {
+          // Tiny weathered skull
+          ctx.fillStyle = '#d6cebc';
+          ctx.fillRect(x + 4, y - 3, 2, 2);
+          ctx.fillStyle = '#1b1624';
+          ctx.fillRect(x + 4, y - 2, 1, 1);
+        }
       } else {
         ctx.fillStyle = th.stoneLight;
         ctx.fillRect(x + 2, y - 1, 2, 1);
@@ -4790,6 +5990,50 @@ export class Game {
         ctx.fillStyle = '#754627';
         ctx.fillRect(x + 1, y + 3, TILE - 2, 1);
         ctx.fillRect(x + 3, y + 1, 1, TILE - 2);
+        ctx.fillStyle = '#d99b62';
+        ctx.fillRect(x + 1, y + 1, TILE - 2, 1);
+        break;
+      }
+      case 'P': {
+        // Smashable terracotta / ancient clay urn (non-solid foreground vessel)
+        const goldTrim = ((tx * 7 + ty * 3) & 3) === 0;
+        ctx.fillStyle = '#472217';
+        ctx.fillRect(x + 2, y + 2, 4, 1);
+        ctx.fillRect(x + 1, y + 4, 6, 3);
+        ctx.fillRect(x + 2, y + 7, 4, 1);
+        ctx.fillStyle = goldTrim ? '#7a4b7d' : '#a85936';
+        ctx.fillRect(x + 2, y + 3, 4, 4);
+        ctx.fillRect(x + 1, y + 4, 6, 2);
+        ctx.fillStyle = goldTrim ? '#e6c255' : '#db895c';
+        ctx.fillRect(x + 2, y + 2, 3, 1);
+        ctx.fillRect(x + 2, y + 4, 2, 2);
+        if (goldTrim) ctx.fillRect(x + 1, y + 5, 6, 1);
+        break;
+      }
+      case 'R': {
+        // Ancient glowing Ember Shrine inside hidden chambers
+        const used = this.usedShrines.has(key);
+        const bob = used ? 0 : Math.round(Math.sin(this.frame * 0.08 + tx) * 1);
+        // Stone pedestal
+        ctx.fillStyle = '#332d45';
+        ctx.fillRect(x, y + 6, 8, 2);
+        ctx.fillRect(x + 1, y + 2, 6, 4);
+        ctx.fillStyle = '#6f678c';
+        ctx.fillRect(x, y + 6, 8, 1);
+        ctx.fillRect(x + 1, y + 1, 6, 1);
+        ctx.fillRect(x + 2, y + 2, 1, 4);
+        // Carved golden bowl rim
+        ctx.fillStyle = used ? '#5c586b' : '#e6b84c';
+        ctx.fillRect(x + 2, y + 1, 4, 1);
+        if (!used) {
+          // Hovering radiant relic flame
+          ctx.fillStyle = '#ff9a3c';
+          ctx.fillRect(x + 2, y - 4 + bob, 4, 3);
+          ctx.fillStyle = '#ffe066';
+          ctx.fillRect(x + 3, y - 5 + bob, 2, 4);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(x + 3, y - 3 + bob, 1, 1);
+        }
         break;
       }
       case 'c': {
@@ -5164,11 +6408,13 @@ export class Game {
     const hasRooms = this.activeRoomId >= 0;
     const rAlpha = this.roomAlpha;
     // On Depth 0, smoothly reveal the sunken threshold cave's inner lights only as you walk into the tunnel.
-    const d0CaveFade = this.hasOpenSky ? clamp((this.p.x - 44 * TILE) / (12 * TILE), 0, 1) : 1;
-    const visFor = (x: number, roomId: number): number => {
-      if (hasRooms) return roomId >= 0 ? rAlpha[roomId] : 1;
-      if (this.hasOpenSky && x >= 62 * TILE) return d0CaveFade;
-      return 1;
+    const d0CaveFade = this.hasOpenSky ? clamp((this.p.x - 49 * TILE) / (12 * TILE), 0, 1) : 1;
+    const visFor = (x: number, roomId: number, y?: number): number => {
+      const sv = y !== undefined ? this.secretVisAtWorld(x, y) : 1;
+      if (sv <= 0.02) return 0;
+      if (hasRooms) return (roomId >= 0 ? rAlpha[roomId] : 1) * sv;
+      if (this.hasOpenSky && x >= 67 * TILE) return d0CaveFade * sv;
+      return sv;
     };
 
     const cx0 = this.camX - 88;
@@ -5242,12 +6488,12 @@ export class Game {
       });
     }
 
-    // 4. Biolume Shrooms (room-culled so glows never bleed through stone walls)
+    // 4. Biolume Shrooms (room & secret culled so glows never bleed through sealed walls)
     const sg = this.floor.theme.shroomGlow;
     for (let i = 0; i < this.shrooms.length; i++) {
       const m = this.shrooms[i];
       if (m.x < cx0 || m.x > cx1 || m.y < cy0 || m.y > cy1) continue;
-      const rv = visFor(m.x, m.roomId);
+      const rv = visFor(m.x, m.roomId, m.y);
       if (rv <= 0.02) continue;
       out.push({
         x: m.x,
@@ -5260,11 +6506,48 @@ export class Game {
       });
     }
 
-    // 5. Special Pre-indexed Tile Glows (Campfire, Obelisk, Stairs, Lift, Precious Ore Veins)
+    // 4b. Ambient micro-lights from flickering candles, hanging lanterns & camp bunting
+    const props = this.floor.props;
+    for (let i = 0; i < props.length; i++) {
+      const pr = props[i];
+      if (pr.kind !== 'candle' && pr.kind !== 'lantern' && pr.kind !== 'bunting') continue;
+      const sv = this.secretVisById(pr.secretId);
+      if (sv <= 0.02) continue;
+      const px = pr.tx * TILE + 4;
+      const py = pr.ty * TILE + 4;
+      if (pr.kind === 'bunting') {
+        const endX = (pr.span ?? pr.tx + 8) * TILE;
+        if (endX < cx0 || px > cx1 || py < cy0 || py > cy1) continue;
+        const midX = (px + endX) * 0.5;
+        out.push({ x: midX, y: py + 6, radius: 34, r: 0.42, g: 0.28, b: 0.12, castShadows: false });
+        continue;
+      }
+      if (px < cx0 || px > cx1 || py < cy0 || py > cy1) continue;
+      const rid = hasRooms ? this.roomIdAtTile(pr.tx, pr.ty) : -1;
+      const rv = (hasRooms ? (rid >= 0 ? rAlpha[rid] : 1) : this.hasOpenSky && px >= 67 * TILE ? d0CaveFade : 1) * sv;
+      if (rv <= 0.02) continue;
+      if (pr.kind === 'candle') {
+        const flick = 0.92 + 0.08 * Math.sin(this.frame * 0.27 + pr.tx * 7);
+        out.push({ x: px, y: py, radius: 19 * flick, r: 0.72 * rv, g: 0.46 * rv, b: 0.19 * rv, castShadows: false });
+      } else {
+        const teal = pr.variant === 1;
+        out.push({
+          x: px,
+          y: py + 1,
+          radius: 30,
+          r: (teal ? 0.26 : 0.88) * rv,
+          g: (teal ? 0.78 : 0.58) * rv,
+          b: (teal ? 0.92 : 0.24) * rv,
+          castShadows: false,
+        });
+      }
+    }
+
+    // 5. Special Pre-indexed Tile Glows (Campfire, Obelisk, Shrine, Stairs, Lift, Precious Ore Veins)
     for (let i = 0; i < this.specialLights.length; i++) {
       const sl = this.specialLights[i];
       if (sl.wx < cx0 || sl.wx > cx1 || sl.wy < cy0 || sl.wy > cy1) continue;
-      const rv = visFor(sl.wx, sl.roomId);
+      const rv = visFor(sl.wx, sl.roomId, sl.wy);
       if (rv <= 0.02) continue;
       const ch = sl.ch;
       if (ch === 'F') {
@@ -5283,6 +6566,11 @@ export class Game {
         });
       } else if (ch === 'K') {
         out.push({ x: sl.wx, y: sl.wy - 2, radius: 36, r: 0.85 * rv, g: 0.38 * rv, b: 1.2 * rv, castShadows: false });
+      } else if (ch === 'R') {
+        const used = this.usedShrines.has(sl.ty * this.lw + sl.tx);
+        const rad = used ? 14 : 38 + 3 * Math.sin(this.frame * 0.12);
+        const mult = used ? 0.25 : 1.05;
+        out.push({ x: sl.wx, y: sl.wy - 3, radius: rad, r: 1.15 * mult * rv, g: 0.84 * mult * rv, b: 0.34 * mult * rv, castShadows: false });
       } else if (ch === 'E') {
         out.push({
           x: sl.wx,
@@ -5315,7 +6603,7 @@ export class Game {
       const wx = c.tx * TILE + 5;
       const wy = c.ty * TILE + 3;
       if (wx < cx0 || wx > cx1 || wy < cy0 || wy > cy1) continue;
-      const rv = visFor(wx, hasRooms ? this.roomIdAtTile(c.tx, c.ty) : -1);
+      const rv = visFor(wx, hasRooms ? this.roomIdAtTile(c.tx, c.ty) : -1, wy);
       if (rv <= 0.02) continue;
       out.push({
         x: wx,
@@ -5474,15 +6762,40 @@ export class Game {
     const cullY0 = vy0 - 20;
     const cullY1 = vy0 + VIEW_H + 24;
 
-    // 2b. Compact animated / interactive tile overlays (torches, crates, bounce shrooms, crumble, stations)
+    // 2a. Handcrafted background & architectural props (tent, bunting, well, minecart, banners, cellar furniture...)
+    const pCx = this.p.x + this.p.w * 0.5;
+    const pCy = this.p.y + this.p.h * 0.5;
+    const props = this.floor.props;
+    for (let i = 0; i < props.length; i++) {
+      const pr = props[i];
+      if (this.secretVisById(pr.secretId) <= 0.02) continue;
+      const wx = pr.tx * TILE;
+      const wy = pr.ty * TILE;
+      const maxX = pr.kind === 'bunting' ? (pr.span ?? pr.tx + 8) * TILE + 8 : pr.kind === 'rail' ? wx + (pr.span ?? 4) * TILE : wx + 28;
+      if (maxX < cullX0 - 16 || wx > cullX1 + 16 || wy + 48 < cullY0 - 28 || wy - 42 > cullY1) continue;
+      if (hasRooms && this.roomAlphaAt(wx + 4, wy + 4) <= 0.02) continue;
+      drawSpecialProp(ctx, pr, this.floor.theme, this.frame, pCx, pCy);
+    }
+
+    // 2b. Compact animated / interactive tile overlays (torches, crates, urns, shrines, bounce shrooms, crumble, stations)
     for (let i = 0; i < this.animTiles.length; i++) {
       const at = this.animTiles[i];
       if (hasRooms && at.roomId >= 0 && rAlpha[at.roomId] <= 0.02) continue;
+      if (this.secretVisAtTile(at.tx, at.ty) <= 0.02) continue;
       const wx = at.tx * TILE;
       const wy = at.ty * TILE;
       if (wx < cullX0 || wx > cullX1 || wy < cullY0 || wy > cullY1) continue;
       this.drawTile(ctx, at.ch, at.tx, at.ty);
     }
+
+    // 2b2. Fading dissolved illusory wall tiles
+    for (let i = 0; i < this.dissolveTiles.length; i++) {
+      const dt = this.dissolveTiles[i];
+      ctx.globalAlpha = (dt.life / dt.maxLife) * 0.85;
+      ctx.fillStyle = dt.brick ? this.floor.theme.brick : this.floor.theme.stone;
+      ctx.fillRect(dt.tx * TILE, dt.ty * TILE, TILE, TILE);
+    }
+    ctx.globalAlpha = 1;
 
     // 2c. Ore twinkle glints & mining crack overlays (base rock + nuggets already baked in tileLayer!)
     const glintFrame = this.frame >> 3;
@@ -5508,13 +6821,16 @@ export class Game {
     }
 
     this.drawDecor(ctx, false);
+    this.drawDrips(ctx);
+    this.drawCritters(ctx, false);
 
-    // 3. Chests (frustum + room culled)
+    // 3. Chests (frustum + room + secret culled)
     for (let i = 0; i < this.chests.length; i++) {
       const c = this.chests[i];
       const wx = c.tx * TILE;
       const wy = c.ty * TILE;
       if (wx < cullX0 || wx > cullX1 || wy < cullY0 || wy > cullY1) continue;
+      if (this.secretVisAtTile(c.tx, c.ty) <= 0.02) continue;
       if (hasRooms && this.roomAlphaAt(wx + 4, wy + 4) <= 0.02) continue;
       const pal = c.tier === 'boss' ? CHEST_BOSS_PAL : c.tier === 'dungeon' ? CHEST_DUNGEON_PAL : CHEST_PAL;
       drawBlobShadow(ctx, wx + 4, wy + 8, 11, 0.5);
@@ -5580,7 +6896,8 @@ export class Game {
       this.revealed,
       this.lw,
       this.lh,
-      this.roomVisObj
+      this.roomVisObj,
+      this.secretMask
     );
 
     // 9. EMISSIVE POST-PASS (Room & line-of-sight masked so nothing leaks through walls!)
@@ -5651,8 +6968,24 @@ export class Game {
     }
     ctx.globalAlpha = 1;
 
-    // Glowing crystals, lava vents, drifting spores and station markers
+    // Glowing prop accents (candle flames, lanterns, bunting bulbs, cauldron wisps, nearby secret runes)
+    for (let i = 0; i < props.length; i++) {
+      const pr = props[i];
+      if (pr.kind !== 'candle' && pr.kind !== 'lantern' && pr.kind !== 'bunting' && pr.kind !== 'cauldron' && pr.kind !== 'rune') continue;
+      const sv = this.secretVisById(pr.secretId);
+      if (sv <= 0.1) continue;
+      const wx = pr.tx * TILE;
+      const wy = pr.ty * TILE;
+      const maxX = pr.kind === 'bunting' ? (pr.span ?? pr.tx + 8) * TILE + 8 : wx + 12;
+      if (maxX < cullX0 || wx > cullX1 || wy < cullY0 - 16 || wy > cullY1 + 16) continue;
+      if (hasRooms && this.roomAlphaAt(wx + 4, wy + 4) <= 0.2) continue;
+      if (!hasRooms && this.hasOpenSky && wx >= 67 * TILE && this.p.x < 52 * TILE) continue;
+      drawSpecialPropEmissive(ctx, pr, this.floor.theme, this.frame, pcx, pcy);
+    }
+
+    // Glowing crystals, lava vents, fireflies, drifting spores and tight station markers
     this.drawDecor(ctx, true);
+    this.drawCritters(ctx, true);
     this.drawMotes(ctx, true);
     this.drawMarkers(ctx);
     this.drawSlash(ctx);

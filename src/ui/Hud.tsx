@@ -1,94 +1,55 @@
 import { useEffect, useState, type RefObject } from 'react';
 import type { HudState } from '../game/engine';
 import { keyLabel } from '../game/input';
-import { Bar, C, KeyCap, PixelIcon, fs, u, type Screen, type Toast } from './ui';
+import { Bar, C, PixelIcon, fs, u, type Screen, type Toast } from './ui';
 
 // Remembers the last floor announced so the banner only plays when the floor actually changes.
 let lastAnnouncedFloor = '';
 
-function Chip({ color, icon, label }: { color: string; icon: string; label: string }) {
-  return (
-    <span
-      className="flex items-center"
-      style={{
-        gap: u(0.8),
-        fontSize: fs(1.9),
-        color,
-        background: 'rgba(12, 9, 20, 0.8)',
-        border: `${u(0.4)} solid ${color}`,
-        padding: `${u(0.6)} ${u(1.2)}`,
-      }}
-    >
-      <PixelIcon name={icon} scale={1} />
-      {label}
-    </span>
-  );
-}
-
-function HotSlot({ icon, k, label, disabled = false }: { icon: string; k: string; label: string; disabled?: boolean }) {
-  return (
-    <div className="flex flex-col items-center" style={{ gap: u(1), opacity: disabled ? 0.4 : 1 }}>
-      <div
-        className="flex items-center justify-center"
-        style={{
-          width: u(13),
-          height: u(13),
-          background: 'rgba(14, 11, 22, 0.82)',
-          border: `${u(0.6)} solid ${C.line2}`,
-        }}
-      >
-        <PixelIcon name={icon} scale={1} />
-      </div>
-      <KeyCap label={k} dim={disabled} />
-      <span style={{ fontSize: fs(1.7), color: C.dim }}>{label}</span>
-    </div>
-  );
-}
-
-function MenuButton({
+function CornerIconBtn({
   icon,
-  label,
-  hotkey,
+  title,
   badge,
+  accent,
   hot,
+  quiet = false,
   onClick,
 }: {
   icon: string;
-  label: string;
-  hotkey: string;
+  title: string;
   badge?: number;
+  accent?: string;
   hot?: boolean;
+  quiet?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
+      title={title}
       onClick={onClick}
-      className={`pixel relative flex cursor-pointer items-center hover:brightness-115 ${hot ? 'pulse-pixel' : ''}`}
+      className={`pixel relative flex cursor-pointer items-center justify-center transition-opacity hover:opacity-100 ${hot ? 'pulse-pixel' : ''}`}
       style={{
-        gap: u(1.2),
-        fontSize: fs(2.4),
-        padding: `${u(1.6)} ${u(2.2)}`,
-        background: hot ? '#3d2c10' : 'rgba(26, 20, 40, 0.92)',
-        color: hot ? C.gold : C.text,
-        border: `${u(0.6)} solid ${hot ? C.gold : '#9c89b8'}`,
-        boxShadow: `0 ${u(0.8)} 0 #050308`,
+        width: u(10.5),
+        height: u(10.5),
+        opacity: hot ? 0.95 : quiet ? 0.5 : 0.78,
+        background: hot ? 'rgba(56, 38, 12, 0.85)' : 'rgba(10, 8, 16, 0.68)',
+        border: `${u(0.45)} solid ${accent ?? 'rgba(156, 137, 184, 0.5)'}`,
       }}
     >
-      <PixelIcon name={icon} scale={1} />
-      <span>{label}</span>
-      <KeyCap label={hotkey} />
+      <PixelIcon name={icon} scale={0.75} />
       {badge !== undefined && badge > 0 && (
         <span
           style={{
             position: 'absolute',
-            top: u(-2),
-            right: u(-2),
+            top: u(-1.8),
+            right: u(-1.8),
             background: hot ? C.gold : C.green,
             color: '#061f0d',
-            fontSize: fs(2),
-            padding: `${u(0.4)} ${u(1)}`,
-            border: `${u(0.4)} solid #050308`,
+            fontSize: fs(1.6),
+            lineHeight: 1,
+            padding: `${u(0.35)} ${u(0.7)}`,
+            border: `${u(0.35)} solid #050308`,
           }}
         >
           {badge}
@@ -120,46 +81,54 @@ export function Hud({
     if (hud.floorName === lastAnnouncedFloor) return;
     lastAnnouncedFloor = hud.floorName;
     setBanner({ title: hud.floorName, sub: hud.subtitle });
-    const t = window.setTimeout(() => setBanner(null), 3400);
+    const t = window.setTimeout(() => setBanner(null), 3000);
     return () => window.clearTimeout(t);
   }, [hud.floorName, hud.subtitle]);
 
   const bossPct = Math.max(0, (hud.bossHp / Math.max(1, hud.bossMaxHp)) * 100);
+  const visibleToasts = toasts.slice(-2);
 
   return (
-    <div className="pixel pointer-events-none absolute inset-0 text-white" style={{ textShadow: `0 ${u(0.7)} 0 #050308` }}>
+    <div className="pixel pointer-events-none absolute inset-0 text-white" style={{ textShadow: `0 ${u(0.55)} 0 #050308` }}>
       {low && (
         <div
           className="absolute inset-0"
-          style={{ boxShadow: `inset 0 0 ${u(24)} rgba(255, 40, 70, 0.5)`, animation: 'lowHp 0.9s ease-in-out infinite' }}
+          style={{ boxShadow: `inset 0 0 ${u(22)} rgba(255, 40, 70, 0.45)`, animation: 'lowHp 0.9s ease-in-out infinite' }}
         />
       )}
 
-      {/* ---------------- Top-left: vitals ---------------- */}
-      <div style={{ position: 'absolute', left: u(4), top: u(3.5), width: u(108) }}>
-        <div className="flex items-center" style={{ gap: u(2) }}>
-          <div
-            className="flex items-center"
+      {/* ---------------- Top-left: compact vitals ---------------- */}
+      <div style={{ position: 'absolute', left: u(3.5), top: u(3), width: u(66) }}>
+        <div className="flex items-center" style={{ gap: u(1.2) }}>
+          <span
+            className="flex items-center justify-center"
             style={{
-              gap: u(1),
-              background: '#2a1f16',
-              border: `${u(0.7)} solid ${C.amber}`,
-              padding: `${u(0.9)} ${u(1.8)}`,
-              fontSize: fs(3),
+              minWidth: u(8.5),
+              height: u(4.6),
+              background: 'rgba(22, 16, 14, 0.82)',
+              border: `${u(0.45)} solid rgba(255, 184, 92, 0.72)`,
+              padding: `0 ${u(1)}`,
+              fontSize: fs(2.0),
               color: C.gold,
             }}
           >
-            <PixelIcon name="star" scale={1} />
             {hud.rpg.level}
-          </div>
-          <div className="relative flex-1" style={{ height: u(6.4), background: '#1c0d16', border: `${u(0.7)} solid #d98299` }}>
+          </span>
+          <div
+            className="relative flex-1"
+            style={{
+              height: u(4.6),
+              background: 'rgba(18, 9, 14, 0.84)',
+              border: `${u(0.45)} solid ${low ? C.red : 'rgba(217, 130, 153, 0.72)'}`,
+            }}
+          >
             <div
               style={{
                 position: 'absolute',
                 inset: 0,
                 width: `${hpPct}%`,
                 background: '#ffe9a8',
-                transition: 'width 0.7s ease-out 0.25s',
+                transition: 'width 0.65s ease-out 0.2s',
               }}
             />
             <div
@@ -167,273 +136,312 @@ export function Hud({
                 position: 'absolute',
                 inset: 0,
                 width: `${hpPct}%`,
-                background: 'linear-gradient(90deg, #b82547, #ff4d6a)',
-                transition: 'width 0.12s linear',
+                background: '#d93657',
+                transition: 'width 0.1s linear',
               }}
             />
-            <div className="absolute inset-0 flex items-center justify-center" style={{ fontSize: fs(2.7), gap: u(1) }}>
-              <PixelIcon name="heart" scale={1} />
+            <div
+              className="absolute inset-0 flex items-center justify-center"
+              style={{ fontSize: fs(1.9), color: '#fff5f7', opacity: 0.92 }}
+            >
               {hud.hp}/{hud.maxHp}
             </div>
           </div>
+          {hud.nearHearth && <PixelIcon name="hearth" scale={0.5} />}
+          {hud.haste && <PixelIcon name="bolt" scale={0.5} />}
+          {hud.rush && <PixelIcon name="wing" scale={0.5} />}
         </div>
 
-        <div className="flex items-center" style={{ gap: u(1.5), marginTop: u(1.4) }}>
-          <div className="flex-1">
-            <Bar pct={xpPct} color={C.gold} height={2.2} />
-          </div>
-          <span style={{ fontSize: fs(1.8), color: C.dim }}>
-            XP {hud.rpg.xp}/{hud.rpg.xpNext}
-          </span>
+        {/* Hairline XP strip flush under HP (no redundant text) */}
+        <div
+          style={{
+            height: u(0.95),
+            marginTop: u(0.7),
+            background: 'rgba(14, 10, 22, 0.72)',
+          }}
+        >
+          <div style={{ width: `${xpPct}%`, height: '100%', background: 'rgba(255, 224, 102, 0.82)', transition: 'width 0.25s ease-out' }} />
         </div>
 
-        <div className="flex items-center" style={{ gap: u(3.2), marginTop: u(2), fontSize: fs(2.8) }}>
-          <span className="flex items-center" style={{ gap: u(1), color: hud.rpg.torches > 0 ? '#ffb84d' : C.red }}>
-            <PixelIcon name="torch" scale={1} />
-            {hud.rpg.torches}/{hud.stats.maxTorches}
+        {/* Quiet inline resource counts + dash pips */}
+        <div className="flex items-center" style={{ gap: u(2.6), marginTop: u(1.3), fontSize: fs(2.05), opacity: 0.9 }}>
+          <span className="flex items-center" style={{ gap: u(0.65), color: hud.rpg.torches > 0 ? '#ffc46b' : C.red }}>
+            <PixelIcon name="torch" scale={0.75} />
+            {hud.rpg.torches}
           </span>
-          <span className="flex items-center" style={{ gap: u(1), color: '#ff6b88' }}>
-            <PixelIcon name="flask" scale={1} />
-            {hud.rpg.flasks}/{hud.stats.maxFlasks}
+          <span className="flex items-center" style={{ gap: u(0.65), color: hud.rpg.flasks > 0 ? '#ff7d96' : C.faint }}>
+            <PixelIcon name="flask" scale={0.75} />
+            {hud.rpg.flasks}
           </span>
-          <span className="flex items-center" style={{ gap: u(1), color: '#ffd23f' }}>
-            <PixelIcon name="coin" scale={1} />
+          <span className="flex items-center" style={{ gap: u(0.65), color: '#ffd859' }}>
+            <PixelIcon name="coin" scale={0.75} />
             {hud.rpg.gold}
           </span>
-          <span className="flex items-center" style={{ gap: u(1.4) }}>
+          <span className="flex items-center" style={{ gap: u(1.0), marginLeft: u(0.4) }}>
             {Array.from({ length: hud.maxDashes }).map((_, i) => (
               <span
                 key={i}
                 style={{
                   display: 'inline-block',
-                  width: u(2.6),
-                  height: u(2.6),
+                  width: u(1.9),
+                  height: u(1.9),
                   transform: 'rotate(45deg)',
                   background: i < hud.dashesLeft ? '#63f2ff' : 'transparent',
-                  border: `${u(0.6)} solid #63f2ff`,
+                  border: `${u(0.45)} solid rgba(99, 242, 255, 0.85)`,
                 }}
               />
             ))}
           </span>
         </div>
-
-        <div className="flex flex-wrap" style={{ gap: u(1.2), marginTop: u(1.6) }}>
-          {hud.nearHearth && <Chip color={C.green} icon="hearth" label="HEARTH" />}
-          {hud.haste && <Chip color={C.cyan} icon="bolt" label="HASTE" />}
-          {hud.rush && <Chip color={C.red} icon="wing" label="RUSH" />}
-          {hud.floorCleared && <Chip color={C.green} icon="check" label="CLEARED" />}
-        </div>
       </div>
 
-      {/* ---------------- Top-right: minimap, depth, contracts ---------------- */}
+      {/* ---------------- Top-right: sleek micro-minimap (optional) ---------------- */}
       <div
         style={{
           position: 'absolute',
-          right: u(4),
-          top: u(3.5),
+          right: u(3.5),
+          top: u(3),
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'flex-end',
         }}
       >
-        <div style={{ background: '#07060d', border: `${u(0.8)} solid #7a6248`, padding: u(0.8), boxShadow: `0 ${u(1)} 0 #050308` }}>
-          <canvas
-            ref={minimapRef}
-            width={114}
-            height={56}
+        {hud.settings.showMinimap && (
+          <button
+            type="button"
+            title="Full Cavern Map [M]"
+            onClick={() => onOpen('map')}
+            className="pointer-events-auto cursor-pointer transition-opacity hover:opacity-100"
             style={{
-              width: u(56),
-              height: u((56 * hud.mapH) / Math.max(1, hud.mapW)),
-              display: 'block',
-              imageRendering: 'pixelated',
+              background: 'rgba(7, 6, 13, 0.78)',
+              border: `${u(0.45)} solid rgba(130, 108, 86, 0.58)`,
+              padding: u(0.45),
+              opacity: 0.78,
             }}
-          />
-        </div>
-        <div style={{ fontSize: fs(2.5), color: '#ffd27d', marginTop: u(1.5), textAlign: 'right' }}>{hud.floorName.toUpperCase()}</div>
+          >
+            <canvas
+              ref={minimapRef}
+              width={118}
+              height={56}
+              style={{
+                width: u(38),
+                height: u((38 * hud.mapH) / Math.max(1, hud.mapW)),
+                display: 'block',
+                imageRendering: 'pixelated',
+              }}
+            />
+          </button>
+        )}
+
         {hud.depth > 0 && (
           <div
             className="flex items-center"
-            style={{ gap: u(1), fontSize: fs(2.2), color: hud.floorCleared ? C.green : '#b5abc9', marginTop: u(0.8) }}
+            style={{ gap: u(1.4), fontSize: fs(1.85), color: hud.floorCleared ? C.green : 'rgba(218, 208, 232, 0.72)', marginTop: u(0.9) }}
           >
-            <PixelIcon name="skull" scale={1} />
-            {hud.floorCleared ? 'ALL CLEAR' : `${hud.enemiesAlive}/${hud.enemiesTotal} LEFT`}
+            <span style={{ color: 'rgba(255, 210, 125, 0.82)' }}>D{hud.depth}</span>
+            <span className="flex items-center" style={{ gap: u(0.5) }}>
+              <PixelIcon name={hud.floorCleared ? 'check' : 'skull'} scale={0.5} />
+              {hud.floorCleared ? 'CLEAR' : hud.enemiesAlive}
+            </span>
           </div>
         )}
+
         {hud.settings.showFps && (
           <div
             style={{
-              fontSize: fs(1.8),
+              fontSize: fs(1.6),
               color: hud.fps >= 58 ? C.green : C.amber,
-              background: 'rgba(12, 9, 20, 0.78)',
-              border: `${u(0.4)} solid ${C.line2}`,
-              padding: `${u(0.5)} ${u(1.2)}`,
-              marginTop: u(0.9),
+              opacity: 0.78,
+              marginTop: u(0.6),
             }}
           >
-            {hud.fps} FPS · {hud.frameMs.toFixed(1)}MS
+            {hud.fps} FPS
           </div>
         )}
-        <div style={{ marginTop: u(2.5), width: u(62), display: 'flex', flexDirection: 'column', gap: u(1.4) }}>
-          {hud.rpg.contracts.map((c) => (
-            <div
-              key={c.id}
-              style={{
-                background: 'rgba(12, 9, 20, 0.74)',
-                border: `${u(0.5)} solid ${C.line2}`,
-                padding: `${u(1)} ${u(1.5)}`,
-              }}
-            >
-              <div className="flex items-center justify-between" style={{ fontSize: fs(1.9) }}>
-                <span className="flex items-center" style={{ gap: u(1), color: C.text }}>
-                  <PixelIcon name={c.icon} scale={1} />
-                  {c.title.toUpperCase()}
-                </span>
-                <span style={{ color: C.gold }}>
-                  {c.progress}/{c.target}
-                </span>
+
+        {/* Contract tracker hidden by default — toggleable in Settings */}
+        {hud.settings.showContracts && (
+          <div style={{ marginTop: u(1.8), width: u(52), display: 'flex', flexDirection: 'column', gap: u(1) }}>
+            {hud.rpg.contracts.map((c) => (
+              <div
+                key={c.id}
+                style={{
+                  background: 'rgba(10, 8, 16, 0.62)',
+                  border: `${u(0.35)} solid rgba(90, 78, 118, 0.5)`,
+                  padding: `${u(0.6)} ${u(1.1)}`,
+                }}
+              >
+                <div className="flex items-center justify-between" style={{ fontSize: fs(1.65) }}>
+                  <span style={{ color: C.dim }}>{c.title.toUpperCase()}</span>
+                  <span style={{ color: C.gold }}>
+                    {c.progress}/{c.target}
+                  </span>
+                </div>
+                <div style={{ marginTop: u(0.45) }}>
+                  <Bar pct={(c.progress / c.target) * 100} color={C.gold} height={0.85} />
+                </div>
               </div>
-              <div style={{ marginTop: u(0.8) }}>
-                <Bar pct={(c.progress / c.target) * 100} color={C.gold} height={1.2} />
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* ---------------- Top-centre: boss bar, toasts, floor banner ---------------- */}
+      {/* ---------------- Top-centre: boss bar & compact toasts ---------------- */}
       {hud.bossName && (
-        <div style={{ position: 'absolute', left: '50%', top: u(4), transform: 'translateX(-50%)', width: u(104), textAlign: 'center' }}>
-          <div className="flex items-center justify-center" style={{ fontSize: fs(2.6), color: '#ffbe3d', marginBottom: u(1), gap: u(1.5) }}>
-            <PixelIcon name="crown" scale={1} />
+        <div style={{ position: 'absolute', left: '50%', top: u(3.2), transform: 'translateX(-50%)', width: u(96), textAlign: 'center' }}>
+          <div className="flex items-center justify-center" style={{ fontSize: fs(2.2), color: '#ffbe3d', marginBottom: u(0.7), gap: u(1) }}>
+            <PixelIcon name="crown" scale={0.75} />
             {hud.bossName.toUpperCase()}
           </div>
-          <div style={{ height: u(4.2), background: '#1f0b14', border: `${u(0.7)} solid #ffbe3d` }}>
-            <div style={{ width: `${bossPct}%`, height: '100%', background: 'linear-gradient(90deg, #b81d3a, #ff5947)', transition: 'width 0.15s linear' }} />
+          <div style={{ height: u(3.2), background: 'rgba(28, 9, 16, 0.88)', border: `${u(0.5)} solid #ffbe3d` }}>
+            <div style={{ width: `${bossPct}%`, height: '100%', background: 'linear-gradient(90deg, #b81d3a, #ff5947)', transition: 'width 0.14s linear' }} />
           </div>
         </div>
       )}
 
-      <div
-        style={{
-          position: 'absolute',
-          left: '50%',
-          top: u(hud.bossName ? 16 : 5),
-          transform: 'translateX(-50%)',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          gap: u(1.2),
-        }}
-      >
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className="toast-in flex items-center"
-            style={{
-              gap: u(1.5),
-              fontSize: fs(2.5),
-              color: t.color,
-              background: 'rgba(12, 9, 20, 0.92)',
-              border: `${u(0.6)} solid ${t.color}`,
-              padding: `${u(1.4)} ${u(3)}`,
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {t.icon && <PixelIcon name={t.icon} scale={1} />}
-            {t.text}
-          </div>
-        ))}
-      </div>
+      {visibleToasts.length > 0 && (
+        <div
+          style={{
+            position: 'absolute',
+            left: '50%',
+            top: u(hud.bossName ? 13 : 3.5),
+            transform: 'translateX(-50%)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: u(0.9),
+          }}
+        >
+          {visibleToasts.map((t) => (
+            <div
+              key={t.id}
+              className="toast-in flex items-center"
+              style={{
+                gap: u(1.1),
+                fontSize: fs(2.05),
+                color: t.color,
+                background: 'rgba(10, 8, 18, 0.8)',
+                border: `${u(0.4)} solid ${t.color}`,
+                padding: `${u(0.8)} ${u(2.1)}`,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {t.icon && <PixelIcon name={t.icon} scale={0.75} />}
+              {t.text}
+            </div>
+          ))}
+        </div>
+      )}
 
       {banner && !hud.dead && (
         <div
           className="banner-fade"
-          style={{ position: 'absolute', left: '50%', top: u(52), transform: 'translateX(-50%)', textAlign: 'center', width: u(240) }}
+          style={{ position: 'absolute', left: '50%', top: u(42), transform: 'translateX(-50%)', textAlign: 'center', width: u(220) }}
         >
-          <div style={{ fontSize: fs(6.4), color: '#ffd27d', textShadow: `0 ${u(1.2)} 0 #6e3512, 0 0 ${u(6)} rgba(255,162,64,0.6)` }}>
+          <div style={{ fontSize: fs(5.4), color: '#ffd27d', textShadow: `0 ${u(1)} 0 #59290d, 0 0 ${u(5)} rgba(255,162,64,0.45)` }}>
             {banner.title.toUpperCase()}
           </div>
-          <div style={{ fontSize: fs(2.6), color: '#e6d8c3', marginTop: u(2.4), lineHeight: 1.09 }}>{banner.sub}</div>
+          <div style={{ fontSize: fs(2.2), color: 'rgba(230, 216, 195, 0.88)', marginTop: u(1.6), lineHeight: 1.1 }}>{banner.sub}</div>
         </div>
       )}
 
-      {/* ---------------- Combo pips ---------------- */}
+      {/* ---------------- Subtle combo pips (only mid-combo) ---------------- */}
       {hud.combo >= 2 && !hud.dead && (
-        <div style={{ position: 'absolute', right: u(6), top: u(100), textAlign: 'right' }}>
-          <div style={{ fontSize: fs(2.4), color: hud.combo === 3 ? C.gold : C.dim }}>{hud.combo === 3 ? 'FINISHER!' : 'COMBO'}</div>
-          <div className="flex justify-end" style={{ gap: u(1), marginTop: u(1) }}>
-            {[1, 2, 3].map((n) => (
-              <span
-                key={n}
-                style={{
-                  width: u(5),
-                  height: u(2.2),
-                  background: n <= hud.combo ? (hud.combo === 3 ? C.gold : '#ffffff') : 'rgba(255,255,255,0.16)',
-                }}
-              />
-            ))}
-          </div>
+        <div className="flex items-center" style={{ position: 'absolute', left: u(3.5), top: u(16.5), gap: u(0.8), opacity: 0.88 }}>
+          {[1, 2, 3].map((n) => (
+            <span
+              key={n}
+              style={{
+                width: u(3.4),
+                height: u(1.1),
+                background: n <= hud.combo ? (hud.combo === 3 ? C.gold : '#ffffff') : 'rgba(255,255,255,0.18)',
+              }}
+            />
+          ))}
         </div>
       )}
 
-      {/* ---------------- Bottom-left: action hotbar ---------------- */}
+      {/* ---------------- Bottom-left: optional compact key hints (OFF by default) ---------------- */}
       {!touch && hud.settings.hints && (
-        <div className="flex items-end" style={{ position: 'absolute', left: u(4), bottom: u(3.5), gap: u(2) }}>
-          <HotSlot icon="sword" k={keyLabel('attack')} label="SLASH" />
-          <HotSlot icon="torch" k={keyLabel('torch')} label="TORCH" disabled={hud.rpg.torches <= 0} />
-          <HotSlot icon="dash" k={keyLabel('dash')} label="DASH" />
-          <HotSlot icon="flask" k={keyLabel('heal')} label="FLASK" disabled={hud.rpg.flasks <= 0} />
-          {hud.interactPrompt && <HotSlot icon="arrow" k={keyLabel('interact')} label="USE" />}
+        <div
+          className="flex items-center"
+          style={{
+            position: 'absolute',
+            left: u(3.5),
+            bottom: u(2.8),
+            gap: u(2.4),
+            fontSize: fs(1.65),
+            color: 'rgba(210, 200, 224, 0.62)',
+            background: 'rgba(8, 6, 14, 0.5)',
+            padding: `${u(0.7)} ${u(1.8)}`,
+          }}
+        >
+          <span>[{keyLabel('attack')}] SLASH</span>
+          <span style={{ opacity: hud.rpg.torches > 0 ? 1 : 0.4 }}>[{keyLabel('torch')}] TORCH</span>
+          <span>[{keyLabel('dash')}] DASH</span>
+          <span style={{ opacity: hud.rpg.flasks > 0 ? 1 : 0.4 }}>[{keyLabel('heal')}] FLASK</span>
         </div>
       )}
 
-      {/* ---------------- Bottom-centre: prompts ---------------- */}
+      {/* ---------------- Bottom-centre: sleek contextual interact / lore pill ---------------- */}
       {(hud.interactPrompt || hud.signText) && !hud.dead && (
         <div
           style={{
             position: 'absolute',
             left: '50%',
-            bottom: u(touch ? 64 : 26),
+            bottom: u(touch ? 56 : 9),
             transform: 'translateX(-50%)',
-            background: 'rgba(18, 13, 29, 0.94)',
-            border: `${u(0.8)} solid ${hud.interactPrompt ? C.green : C.amber}`,
-            padding: `${u(2)} ${u(4)}`,
+            background: 'rgba(11, 8, 19, 0.82)',
+            border: `${u(0.45)} solid ${hud.interactPrompt ? 'rgba(99, 230, 131, 0.72)' : 'rgba(255, 184, 92, 0.58)'}`,
+            padding: hud.interactPrompt ? `${u(0.95)} ${u(2.4)}` : `${u(1.4)} ${u(3)}`,
             textAlign: 'center',
-            maxWidth: u(200),
+            maxWidth: u(188),
           }}
         >
           {hud.interactPrompt ? (
-            <div style={{ fontSize: fs(3.2), color: C.green }}>{hud.interactPrompt}</div>
+            <div style={{ fontSize: fs(2.25), color: C.green, whiteSpace: 'nowrap' }}>{hud.interactPrompt}</div>
           ) : (
             <>
-              <div style={{ fontSize: fs(2.5), color: C.amber, marginBottom: u(1.2) }}>* {hud.signTitle}</div>
-              <div style={{ fontSize: fs(2.4), color: C.text, lineHeight: 1.09 }}>{hud.signText}</div>
+              <div style={{ fontSize: fs(1.9), color: C.amber, marginBottom: u(0.6) }}>{hud.signTitle}</div>
+              <div style={{ fontSize: fs(1.95), color: '#e8dfd1', lineHeight: 1.15 }}>{hud.signText}</div>
             </>
           )}
         </div>
       )}
 
-      {/* ---------------- Bottom-right: menu dock ---------------- */}
+      {/* ---------------- Bottom-right: whisper-quiet menu icon (+ badge icons ONLY when pending) ---------------- */}
       <div
         className="pointer-events-auto flex items-center"
         style={
           touch
-            ? { position: 'absolute', left: '50%', bottom: u(3), transform: 'translateX(-50%)', gap: u(1.5) }
-            : { position: 'absolute', right: u(4), bottom: u(3.5), gap: u(1.8) }
+            ? { position: 'absolute', left: '50%', bottom: u(2.5), transform: 'translateX(-50%)', gap: u(1.2) }
+            : { position: 'absolute', right: u(3.5), bottom: u(2.8), gap: u(1.2) }
         }
       >
-        <MenuButton icon="bag" label="BAG" hotkey="TAB" badge={hud.newBagCount} onClick={() => onOpen('bag')} />
-        <MenuButton
-          icon="star"
-          label="SKILLS"
-          hotkey="T"
-          badge={hud.rpg.skillPoints}
-          hot={hud.rpg.skillPoints > 0}
-          onClick={() => onOpen('skills')}
-        />
-        <MenuButton icon="map" label="MAP" hotkey="M" onClick={() => onOpen('map')} />
-        <MenuButton icon="scroll" label="JOBS" hotkey="O" onClick={() => onOpen('contracts')} />
-        <MenuButton icon="gear" label="MENU" hotkey="ESC" onClick={() => onOpen('pause')} />
+        {(touch || hud.newBagCount > 0) && (
+          <CornerIconBtn
+            icon="bag"
+            title="Bag & Forge [TAB]"
+            badge={hud.newBagCount}
+            accent={hud.newBagCount > 0 ? C.green : undefined}
+            quiet={touch && hud.newBagCount === 0}
+            onClick={() => onOpen('bag')}
+          />
+        )}
+        {(touch || hud.rpg.skillPoints > 0) && (
+          <CornerIconBtn
+            icon="star"
+            title="Skill Tree [T]"
+            badge={hud.rpg.skillPoints}
+            accent={hud.rpg.skillPoints > 0 ? C.gold : undefined}
+            hot={hud.rpg.skillPoints > 0}
+            quiet={touch && hud.rpg.skillPoints === 0}
+            onClick={() => onOpen('skills')}
+          />
+        )}
+        {touch && <CornerIconBtn icon="map" title="Map [M]" quiet onClick={() => onOpen('map')} />}
+        {touch && <CornerIconBtn icon="scroll" title="Contracts [O]" quiet onClick={() => onOpen('contracts')} />}
+        <CornerIconBtn icon="gear" title="Menu [ESC]  •  TAB Bag  •  T Skills  •  M Map  •  O Contracts" quiet onClick={() => onOpen('pause')} />
       </div>
 
       {/* ---------------- Death ---------------- */}
@@ -443,7 +451,7 @@ export function Hud({
           style={{ background: 'rgba(20, 2, 8, 0.55)' }}
         >
           <div style={{ fontSize: fs(9), color: C.red, textShadow: `0 ${u(1.4)} 0 #2a0410` }}>YOU FELL</div>
-          <div style={{ fontSize: fs(2.8), color: C.text, marginTop: u(4), lineHeight: 1.29, textAlign: 'center' }}>
+          <div style={{ fontSize: fs(2.6), color: C.text, marginTop: u(4), lineHeight: 1.29, textAlign: 'center' }}>
             The dark takes you back to camp.
             <br />
             Your gear, gold and skills are safe.

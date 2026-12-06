@@ -9,62 +9,62 @@ export const STEP = 1 / 60;
 export const PLAYER_W = 6;
 export const PLAYER_H = 10;
 
-// Tuned in "pixels per frame" at a fixed 60 Hz step, Celeste style (from base game).
+// Tuned in "pixels per frame" at a fixed 60 Hz step for deliberate, grounded cave exploration.
 export const PHYS = {
-  maxRun: 2.15,
-  runAccel: 0.8,
-  airAccel: 0.62,
-  groundFriction: 0.62,
-  airFriction: 0.24,
-  gravity: 0.3,
-  maxFall: 4.1,
-  fastFall: 5.3,
-  wallSlide: 0.95,
-  jumpSpeed: -4.35,
-  jumpCutSpeed: -2.0,
-  jumpBuffer: 8,
-  coyote: 7,
-  springSpeed: -6.4,
-  wallJumpX: 3.15,
-  wallJumpY: -4.05,
-  wallJumpLock: 10,
-  wallGrace: 7,
-  dashSpeed: 5.45,
+  maxRun: 1.42,
+  runAccel: 0.5,
+  airAccel: 0.42,
+  groundFriction: 0.86,
+  airFriction: 0.52,
+  gravity: 0.37,
+  maxFall: 4.5,
+  fastFall: 5.7,
+  wallSlide: 0.62,
+  jumpSpeed: -4.78,
+  jumpCutSpeed: -1.1,
+  jumpBuffer: 7,
+  coyote: 6,
+  springSpeed: -6.85,
+  wallJumpX: 2.05,
+  wallJumpY: -4.3,
+  wallJumpLock: 6,
+  wallGrace: 6,
+  dashSpeed: 3.55,
   dashTime: 9,
-  dashBuffer: 7,
-  pogoBounce: -3.9,
+  dashBuffer: 6,
+  pogoBounce: -4.15,
   // --- Game-feel helpers ---
-  /** The hero falls this much harder than they rise (enemies keep plain gravity). Rising is untouched, so jump height is unchanged. */
-  fallGravityMult: 1.5,
-  /** Gravity multiplier at the top of a held jump. 1 = no hang time. */
-  apexHang: 0.86,
-  /** Extra ground acceleration while reversing direction (snappier turn-arounds). */
-  turnBoost: 1.6,
-  /** How slowly speed above the run cap bleeds off while still holding that direction. */
-  overSpeedDecelGround: 0.16,
-  overSpeedDecelAir: 0.07,
+  /** The hero falls harder than they rise so jumps feel crisp and weighty rather than floaty. */
+  fallGravityMult: 1.72,
+  /** Gravity multiplier near jump apex (close to 1 = almost no artificial float). */
+  apexHang: 0.98,
+  /** Extra ground acceleration while reversing direction for crisp turn-arounds. */
+  turnBoost: 2.2,
+  /** How quickly speed above the run cap settles back to normal pace. */
+  overSpeedDecelGround: 0.46,
+  overSpeedDecelAir: 0.32,
   /** Pixels the hero may be nudged sideways to slip past a ceiling corner when jumping. */
   cornerSlip: 3,
   /** Pixels the hero may be lifted to clear a ledge lip clipped with the toes. */
   ledgePop: 3,
   dashLedgePop: 4,
-  /** Jumping out of a grounded dash keeps this much horizontal speed. */
-  dashJumpX: 3.3,
-  dashJumpY: -3.95,
+  /** Jumping out of a grounded dash keeps a controlled forward burst. */
+  dashJumpX: 2.15,
+  dashJumpY: -4.25,
 };
 
-/** Camera feel. Stiffer = the view stays locked to the hero; lower = looser and floatier. */
+/** Camera feel. Grounded, steady tracking with subtle lookahead and minimal lag. */
 export const CAM = {
-  /** Per-frame ease of the velocity/facing lookahead (0..1). */
-  lookRate: 0.2,
+  /** Per-frame ease of the gentle facing/velocity lookahead (0..1). */
+  lookRate: 0.1,
   /** Base + distance-proportional follow rate (per frame). */
-  followBaseX: 0.15,
-  followBaseY: 0.12,
+  followBaseX: 0.32,
+  followBaseY: 0.28,
   /** Farthest the view may ever trail the hero, in native pixels. */
-  maxLagX: 14,
-  maxLagY: 18,
-  /** Half-height of the dead zone while standing/running on the ground. */
-  groundDeadzone: 12,
+  maxLagX: 6,
+  maxLagY: 8,
+  /** Half-height of the tiny vertical dead zone while running on flat ground. */
+  groundDeadzone: 4,
 };
 
 export const PHYS_DEFAULTS = { ...PHYS };

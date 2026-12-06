@@ -501,6 +501,7 @@ export interface RpgState {
   floorsCleared: number;
   torchesThrown: number;
   chestsOpened: number;
+  secretsFound: number;
   playSeconds: number;
 }
 
@@ -851,7 +852,7 @@ export function computeStats(rpg: RpgState): DerivedStats {
     critChance: Math.min(85, critChance),
     critMult: critDmgPct / 100,
     def: Math.round(def),
-    moveSpdMult: 1 + Math.min(0.55, moveSpdPct / 100),
+    moveSpdMult: 1 + Math.min(0.32, (moveSpdPct * 0.62) / 100),
     playerLightRadius: Math.min(150, lightRadius),
     torchLightRadius: 66 + sk('l_pyro') * 10 + sk('l_beacon') * 18,
     maxTorches: 12 + packRank * 5,
@@ -1021,6 +1022,7 @@ export function createInitialRpgState(): RpgState {
     floorsCleared: 0,
     torchesThrown: 0,
     chestsOpened: 0,
+    secretsFound: 0,
     playSeconds: 0,
   };
   base.contracts = rollContracts(1, 3, [], base);

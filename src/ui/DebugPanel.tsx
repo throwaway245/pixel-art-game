@@ -530,10 +530,10 @@ export function DebugPanel({
               Live tuning. Changes apply instantly; gold values differ from the defaults. Not saved on reload.
             </div>
             <Section title="RUNNING">
-              {phys('maxRun', 'MAX RUN SPEED', 1, 4, 0.05)}
-              {phys('runAccel', 'GROUND ACCEL', 0.2, 2, 0.02)}
+              {phys('maxRun', 'MAX RUN SPEED', 0.8, 3.2, 0.04)}
+              {phys('runAccel', 'GROUND ACCEL', 0.15, 2, 0.02)}
               {phys('groundFriction', 'GROUND BRAKE', 0.1, 2, 0.02)}
-              {phys('turnBoost', 'TURN-AROUND BOOST', 1, 3, 0.05)}
+              {phys('turnBoost', 'TURN-AROUND BOOST', 1, 3.5, 0.05)}
             </Section>
             <Section title="AIR">
               {phys('airAccel', 'AIR ACCEL', 0.1, 1.5, 0.02)}

@@ -115,9 +115,9 @@ export default function App() {
       const evs = game.drainEvents();
       if (evs.length) {
         const added = evs.map((e) => ({ ...e, id: toastId++ }));
-        setToasts((prev) => [...prev, ...added].slice(-4));
+        setToasts((prev) => [...prev, ...added].slice(-2));
         for (const t of added) {
-          window.setTimeout(() => setToasts((prev) => prev.filter((x) => x.id !== t.id)), 3600);
+          window.setTimeout(() => setToasts((prev) => prev.filter((x) => x.id !== t.id)), 2700);
         }
       }
 
@@ -340,7 +340,7 @@ export default function App() {
 
         {screen === 'map' && game && (
           <Overlay>
-            <MapModal game={game} onClose={() => setScreen('play')} />
+            <MapModal game={game} hud={hud} onClose={() => setScreen('play')} />
           </Overlay>
         )}
 
@@ -355,6 +355,7 @@ export default function App() {
             <PauseMenu
               hud={hud}
               onResume={() => setScreen('play')}
+              onOpen={(target) => setScreen(target)}
               onSettings={() => openSettings('pause')}
               onCamp={() => beginPlay(0)}
               onTitle={() => setScreen('title')}

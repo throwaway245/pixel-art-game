@@ -28,7 +28,11 @@ export type SfxName =
   | 'crush'
   | 'spell'
   | 'death'
-  | 'spring';
+  | 'spring'
+  | 'secret'
+  | 'pot'
+  | 'wallBreak'
+  | 'shrine';
 
 export class Sfx {
   private ctx: AudioContext | null = null;
@@ -216,6 +220,31 @@ export class Sfx {
         break;
       case 'death':
         this.tone(420, 0.55, 'sawtooth', 0.075, 55);
+        break;
+      case 'secret':
+        // Delicate mysterious ascending cavern chime
+        [392, 494, 587, 784, 988].forEach((f, i) =>
+          this.tone(f, 0.24, 'triangle', 0.055, undefined, i * 0.065)
+        );
+        this.tone(1175, 0.36, 'sine', 0.04, undefined, 0.32);
+        break;
+      case 'pot':
+        // Crisp clay urn shatter
+        this.noise(0.08, 0.055, 0, 2400);
+        this.tone(680, 0.05, 'triangle', 0.04, 340);
+        this.tone(920, 0.04, 'sine', 0.03, 520, 0.02);
+        break;
+      case 'wallBreak':
+        // Low stone rumble + crumbling chips
+        this.tone(115, 0.26, 'triangle', 0.095, 42);
+        this.noise(0.22, 0.075, 0, 480);
+        this.noise(0.14, 0.045, 0.06, 1300);
+        break;
+      case 'shrine':
+        // Warm harmonic shrine blessing chord
+        [330, 440, 554, 659, 880].forEach((f, i) =>
+          this.tone(f, 0.38, 'sine', 0.05, undefined, i * 0.05)
+        );
         break;
     }
   }

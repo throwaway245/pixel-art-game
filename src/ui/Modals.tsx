@@ -149,7 +149,7 @@ export function ContractsModal({
 // Full cavern map
 // ---------------------------------------------------------------------------
 
-export function MapModal({ game, onClose }: { game: Game; onClose: () => void }) {
+export function MapModal({ game, hud, onClose }: { game: Game; hud?: HudState | null; onClose: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const draw = () => {
@@ -164,6 +164,7 @@ export function MapModal({ game, onClose }: { game: Game; onClose: () => void })
     ['#ffffff', 'YOU'],
     ['#5ceeff', 'STAIRS'],
     ['#ffd23f', 'CHEST'],
+    ['#cf6eff', 'SHRINE'],
     ['#ffb85c', 'ELITE'],
     ['#ff3b5c', 'WARDEN'],
     ['#ff9933', 'TORCH'],
@@ -179,7 +180,18 @@ export function MapModal({ game, onClose }: { game: Game; onClose: () => void })
             [ESC] CLOSE
           </Btn>
         }
-      />
+      >
+        {hud && (
+          <span style={{ fontSize: fs(2.1), color: C.dim }}>
+            {hud.floorName.toUpperCase()}
+            {hud.secretsTotalFloor > 0 && (
+              <span style={{ color: C.gold, marginLeft: u(3) }}>
+                SECRETS {hud.secretsFoundFloor}/{hud.secretsTotalFloor}
+              </span>
+            )}
+          </span>
+        )}
+      </ModalHeader>
       <div className="flex flex-1 items-center justify-center overflow-hidden" style={INSET}>
         <canvas
           ref={ref}
@@ -232,7 +244,9 @@ export function SettingsModal({ game, onClose }: { game: Game; onClose: () => vo
     ['shake', 'SCREEN SHAKE'],
     ['smoothCam', 'SMOOTH CAMERA'],
     ['roomCam', 'ROOM CAMERA'],
-    ['hints', 'HUD HOTBAR'],
+    ['showMinimap', 'CORNER MINIMAP'],
+    ['showContracts', 'HUD CONTRACTS'],
+    ['hints', 'HUD KEY HINTS'],
     ['showFps', 'FPS COUNTER'],
   ];
 
@@ -249,19 +263,19 @@ export function SettingsModal({ game, onClose }: { game: Game; onClose: () => vo
       <div className="flex flex-1 overflow-hidden" style={{ gap: u(4) }}>
         <div className="flex flex-col justify-between" style={{ width: u(104), ...INSET }}>
           <div>
-            <div style={{ fontSize: fs(2.6), color: C.amber, marginBottom: u(2) }}>OPTIONS</div>
-            <div className="flex flex-col" style={{ gap: u(1.2) }}>
+            <div style={{ fontSize: fs(2.4), color: C.amber, marginBottom: u(1.2) }}>OPTIONS</div>
+            <div className="flex flex-col" style={{ gap: u(0.75) }}>
               {options.map(([key, label]) => (
-                <div key={key} className="flex items-center justify-between" style={{ fontSize: fs(2.2) }}>
+                <div key={key} className="flex items-center justify-between" style={{ fontSize: fs(2.0) }}>
                   <span>{label}</span>
-                  <Btn tone={settings[key] ? 'green' : 'ghost'} size={2} onClick={() => toggle(key)} style={{ minWidth: u(18) }}>
+                  <Btn tone={settings[key] ? 'green' : 'ghost'} size={1.8} onClick={() => toggle(key)} style={{ minWidth: u(16), padding: `${u(0.55)} ${u(1.2)}` }}>
                     {settings[key] ? 'ON' : 'OFF'}
                   </Btn>
                 </div>
               ))}
             </div>
           </div>
-          <div style={{ borderTop: `${u(0.5)} solid ${C.line2}`, paddingTop: u(2), fontSize: fs(1.9), color: C.dim, lineHeight: 1.36 }}>
+          <div style={{ borderTop: `${u(0.5)} solid ${C.line2}`, paddingTop: u(1.2), fontSize: fs(1.75), color: C.dim, lineHeight: 1.28 }}>
             <div style={{ color: C.amber, fontSize: fs(2.2), marginBottom: u(0.8) }}>ALSO SUPPORTED</div>
             MOUSE — LMB slash/mine, RMB torch, aims at cursor
             <br />
@@ -336,6 +350,7 @@ function formatTime(sec: number): string {
 export function PauseMenu({
   hud,
   onResume,
+  onOpen,
   onSettings,
   onCamp,
   onTitle,
@@ -344,6 +359,7 @@ export function PauseMenu({
 }: {
   hud: HudState;
   onResume: () => void;
+  onOpen: (s: 'bag' | 'skills' | 'map' | 'contracts') => void;
   onSettings: () => void;
   onCamp: () => void;
   onTitle: () => void;
@@ -353,19 +369,35 @@ export function PauseMenu({
   const [confirmReset, setConfirmReset] = useState(false);
   const r = hud.rpg;
   const stats: [string, string][] = [
-    ['LEVEL', `${r.level}`],
+    ['LEVEL', `${r.level} (${r.xp}/${r.xpNext})`],
     ['SLAIN', `${r.totalKills}`],
     ['ORES MINED', `${r.totalOresMined}`],
+    ['SECRETS FOUND', `${r.secretsFound ?? 0}`],
+    ['FLOOR SECRETS', `${hud.secretsFoundFloor}/${hud.secretsTotalFloor}`],
     ['DEEPEST', `DEPTH ${r.maxDepthReached}`],
     ['FLOORS CLEARED', `${r.floorsCleared}`],
     ['CONTRACTS', `${r.contractsCompleted}`],
-    ['TIMES FALLEN', `${r.deaths}`],
     ['PLAY TIME', formatTime(r.playSeconds)],
   ];
 
   return (
-    <div className="pixel pointer-events-auto" style={{ ...MODAL, width: u(176), height: 'auto' }}>
+    <div className="pixel pointer-events-auto" style={{ ...MODAL, width: u(196), height: 'auto' }}>
       <ModalHeader title="DELVE PAUSED" />
+      {/* Quick-jump bar for every menu removed from the minimal gameplay HUD */}
+      <div className="grid grid-cols-4" style={{ gap: u(1.8), marginBottom: u(3) }}>
+        <Btn tone={hud.newBagCount > 0 ? 'green' : 'ghost'} size={2.2} onClick={() => onOpen('bag')}>
+          BAG [TAB]{hud.newBagCount > 0 ? ` +${hud.newBagCount}` : ''}
+        </Btn>
+        <Btn tone={r.skillPoints > 0 ? 'amber' : 'ghost'} size={2.2} onClick={() => onOpen('skills')}>
+          SKILLS [T]{r.skillPoints > 0 ? ` (${r.skillPoints})` : ''}
+        </Btn>
+        <Btn tone="ghost" size={2.2} onClick={() => onOpen('map')}>
+          MAP [M]
+        </Btn>
+        <Btn tone="ghost" size={2.2} onClick={() => onOpen('contracts')}>
+          JOBS [O]
+        </Btn>
+      </div>
       <div className="flex" style={{ gap: u(4) }}>
         <div className="flex flex-col" style={{ gap: u(2.2), width: u(74) }}>
           <Btn tone="amber" size={3.2} onClick={onResume}>
@@ -453,7 +485,7 @@ export function TitleScreen({
   ];
 
   return (
-    <div className="pixel title-in absolute inset-0 flex flex-col items-center justify-center overflow-hidden" style={{ background: 'rgba(5, 3, 10, 0.6)' }}>
+    <div className="pixel title-in absolute inset-0 flex flex-col items-center justify-center overflow-hidden" style={{ background: 'rgba(5, 3, 10, 0.44)' }}>
       {Array.from({ length: 26 }, (_, i) => (
         <span
           key={i}

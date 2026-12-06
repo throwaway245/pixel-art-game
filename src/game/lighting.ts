@@ -331,7 +331,8 @@ export class PixelLighting {
     revealed: Uint8Array | null,
     lw: number,
     lh: number,
-    roomVis: RoomVisibility | null = null
+    roomVis: RoomVisibility | null = null,
+    secretMask: Uint8Array | null = null
   ) {
     if (opaqueVersion !== this.lastOpaqueVersion) {
       this.staticCache.clear();
@@ -352,11 +353,12 @@ export class PixelLighting {
       bufB.fill(ambientB);
     } else {
       const inv68 = 1 / 68;
-      const inv70 = 1 / 70;
+      const inv26 = 1 / 26;
+      const leftCliffFadeX = 8 * TILE;
       for (let sy = 0; sy < VIEW_H; sy++) {
         const wy = cy + sy;
         const rowOff = sy * VIEW_W;
-        const depthFade = wy <= 135 ? 1 : wy >= 205 ? 0 : 1 - (wy - 135) * inv70;
+        const depthFade = wy <= 150 ? 1 : wy >= 176 ? 0 : 1 - (wy - 150) * inv26;
         if (depthFade <= 0 || cx >= surfaceLightCutoffX) {
           bufR.fill(ambientR, rowOff, rowOff + VIEW_W);
           bufG.fill(ambientG, rowOff, rowOff + VIEW_W);
@@ -370,32 +372,32 @@ export class PixelLighting {
           const wx = cx + sx;
           const diff = surfaceLightCutoffX - wx;
           const idx = rowOff + sx;
-          if (diff <= 0) {
+          if (diff <= 0 || wx < leftCliffFadeX - 16) {
             bufR[idx] = ambientR;
             bufG[idx] = ambientG;
             bufB[idx] = ambientB;
-          } else if (diff >= 68) {
-            bufR[idx] = ambientR + skyR;
-            bufG[idx] = ambientG + skyG;
-            bufB[idx] = ambientB + skyB;
           } else {
-            const f = diff * inv68;
+            let f = diff >= 68 ? 1 : diff * inv68;
+            if (wx < leftCliffFadeX) f *= (wx - (leftCliffFadeX - 16)) * (1 / 16);
             bufR[idx] = ambientR + f * skyR;
             bufG[idx] = ambientG + f * skyG;
             bufB[idx] = ambientB + f * skyB;
           }
         }
       }
-      // Reveal open-sky surface tiles once per camera tile position
+      // Reveal open-sky surface tiles once per camera tile position (never secret chambers!)
       if (revealed && Math.abs(cx - this.lastSurfaceRevealX) >= 8) {
         this.lastSurfaceRevealX = cx;
         const maxSkyTx = Math.min(lw - 1, Math.floor((surfaceLightCutoffX - 17) / TILE));
-        const tx0 = Math.max(0, cx >> 3);
+        const tx0 = Math.max(8, cx >> 3);
         const tx1 = Math.min(maxSkyTx, (cx + VIEW_W) >> 3);
-        const ty1 = Math.min(lh - 1, 23);
+        const ty1 = Math.min(lh - 1, 20);
         for (let ty = 0; ty <= ty1; ty++) {
           const ro = ty * lw;
-          for (let tx = tx0; tx <= tx1; tx++) revealed[ro + tx] = 1;
+          for (let tx = tx0; tx <= tx1; tx++) {
+            if (secretMask && secretMask[ro + tx] !== 0) continue;
+            revealed[ro + tx] = 1;
+          }
         }
       }
     }
@@ -542,6 +544,30 @@ export class PixelLighting {
     // 3. Quantize with world-locked 4x4 Bayer dithering + optional per-room fog-of-war shroud
     const multU32 = this.multU32;
     const glowU32 = this.glowU32;
+    // 2b. Shroud undiscovered secret-room interiors so non-shadow glows & ambient never spoil them
+    if (secretMask) {
+      const stx0 = Math.max(0, cx >> 3);
+      const stx1 = Math.min(lw - 1, (cx + VIEW_W - 1) >> 3);
+      const sty0 = Math.max(0, cy >> 3);
+      const sty1 = Math.min(lh - 1, (cy + VIEW_H - 1) >> 3);
+      for (let ty = sty0; ty <= sty1; ty++) {
+        const ro = ty * lw;
+        const py0 = Math.max(0, ty * TILE - cy);
+        const py1 = Math.min(VIEW_H, (ty + 1) * TILE - cy);
+        for (let tx = stx0; tx <= stx1; tx++) {
+          if (secretMask[ro + tx] === 0) continue;
+          const px0 = Math.max(0, tx * TILE - cx);
+          const px1 = Math.min(VIEW_W, (tx + 1) * TILE - cx);
+          for (let sy = py0; sy < py1; sy++) {
+            const sOff = sy * VIEW_W;
+            bufR.fill(0, sOff + px0, sOff + px1);
+            bufG.fill(0, sOff + px0, sOff + px1);
+            bufB.fill(0, sOff + px0, sOff + px1);
+          }
+        }
+      }
+    }
+
     let hasGlow = false;
 
     // Fast path check: if roomVis is active and the ENTIRE viewport falls strictly inside one fully visible room,
